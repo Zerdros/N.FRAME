@@ -18,6 +18,7 @@ final class Pipeline {
     float[] matrix=new float[16];
     FloatBuffer vertices=buf(), uv=buf();
     int program;
+    long offset,lastStamp;
     static FloatBuffer buf(){return ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();}
     static void check(boolean ok){if(!ok)throw new IllegalStateException();}
     void bind(EGLSurface s){check(eglMakeCurrent(display,s,s,ctx));}
@@ -77,9 +78,12 @@ final class Pipeline {
     }
     void frame(Crop crop,int rotation,int w,int h,int look,float amount,boolean monitor){
         bind(screen);feed.updateTexImage();feed.getTransformMatrix(matrix);
-        if(encoder!=null){
+        if(encoder!=null && feed.getTimestamp()>lastStamp){
+            // Preserve camera cadence, using the recorder clock as the origin.
+            lastStamp=feed.getTimestamp();
+            if(offset==0)offset=System.nanoTime()-lastStamp;
             draw(encoder,crop.w,crop.h,crop.uv(0,false),monitor?0:look,amount);
-            EGLExt.eglPresentationTimeANDROID(display,encoder,System.nanoTime());
+            EGLExt.eglPresentationTimeANDROID(display,encoder,lastStamp+offset);
             check(eglSwapBuffers(display,encoder));
         }
         draw(screen,w,h,crop.uv(rotation,false),look,amount);
@@ -97,6 +101,7 @@ final class Pipeline {
         }finally{bind(screen);eglDestroySurface(display,target);}
     }
     void detach(){
+        offset=lastStamp=0;
         if(encoder!=null){eglMakeCurrent(display,screen,screen,ctx);eglDestroySurface(display,encoder);encoder=null;}
     }
     void close(){
