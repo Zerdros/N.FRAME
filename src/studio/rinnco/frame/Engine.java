@@ -59,7 +59,15 @@ final class Engine {
             pipe.feed.setOnFrameAvailableListener(t->{
                 if(closed)return;
                 try{
+                    pipe.flat=ui.flat;
+                    pipe.zebra=ui.zebra;
                     pipe.frame(crop,rotation,w,h,ui.look,ui.amount,ui.monitor);
+                    if(ui.hist){
+                        int[] bins=pipe.readHistogram(crop,rotation,ui.look,ui.amount);
+                        if(bins!=null)ui.runOnUiThread(()->{
+                            if(ui.engine==this){ui.bins=bins;ui.guide.invalidate();}
+                        });
+                    }
                     if(!ready){
                         ready=true;
                         ui.runOnUiThread(()->{if(ui.engine==this)ui.ready();});

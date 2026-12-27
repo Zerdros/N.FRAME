@@ -18,6 +18,11 @@ final class Pipeline {
     float[] matrix=new float[16];
     FloatBuffer vertices=buf(), uv=buf();
     int program;
+    EGLSurface sample;
+    final ByteBuffer meter=ByteBuffer.allocateDirect(128*72*4);
+    long nextMeter;
+    int zebra;
+    boolean flat;
     long offset,lastStamp;
     static FloatBuffer buf(){return ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();}
     static void check(boolean ok){if(!ok)throw new IllegalStateException();}
@@ -47,14 +52,16 @@ final class Pipeline {
         program=glCreateProgram();
         shader(GL_VERTEX_SHADER,"attribute vec2 p,t; uniform mat4 m; varying highp vec2 u; void main(){gl_Position=vec4(p,0.,1.);u=(m*vec4(t,0.,1.)).xy;}");
         shader(GL_FRAGMENT_SHADER,"#extension GL_OES_EGL_image_external : require\n"+
-          "precision highp float; varying highp vec2 u; uniform samplerExternalOES tex; uniform int look; uniform float amount;"+
-          "void main(){vec3 c=texture2D(tex,u).rgb;vec3 d=c;float l=dot(c,vec3(.2126,.7152,.0722));"+
-          "if(look==1)d=mix(vec3(l),c,.78)*.84+.08;"+
-          "if(look==2)d=c*vec3(1.09,1.,.88)+vec3(-.04,.035,.075)*(1.-l);"+
-          "if(look==3)d=mix(vec3(l),c,smoothstep(.04,.32,abs(c.r-c.g))*.85+.12)*vec3(.96,1.,1.04);"+
-          "if(look==4)d=mix(c,l*vec3(1.85,.35,.23),smoothstep(.0,.4,l));"+
-          "if(look==5)d=mix(c,l*vec3(.29,1.43,.47),smoothstep(.0,.32,l));"+
-          "gl_FragColor=vec4(mix(c,d,amount),1.);}");
+          "precision highp float; varying highp vec2 u; uniform samplerExternalOES tex; uniform sampler2D atlas;"+
+          "uniform int look; uniform float amount, zebra, flatMode, rows;"+
+          "void main(){vec3 c=texture2D(tex,u).rgb;vec3 weights=vec3(.2126,.7152,.0722);"+
+          "if(flatMode>0.5)c=mix(vec3(dot(c,weights)),c,.78)*.84+.08;"+
+          "if(look>0){vec3 p=clamp(c,0.,1.)*32.;float slice=floor(p.b);"+
+          "vec2 xy=vec2(p.r+slice*33.+.5,p.g+float(look)*33.+.5)/vec2(1089.,rows);"+
+          "vec3 a=texture2D(atlas,xy).rgb;vec3 b=texture2D(atlas,xy+vec2(1./33.,0.)).rgb;"+
+          "c=mix(c,mix(a,b,fract(p.b)),amount);}"+
+          "if(zebra>0. && dot(c,weights)>=zebra){float stripe=step(.5,fract((gl_FragCoord.x+gl_FragCoord.y)/22.));"+
+          "c=mix(c,vec3(stripe),.76);}gl_FragColor=vec4(c,1.);}");
         glBindAttribLocation(program,0,"p");glBindAttribLocation(program,1,"t");
         glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,v,0);check(v[0]!=0);
         glUseProgram(program);
@@ -65,6 +72,14 @@ final class Pipeline {
         for(int p:new int[]{GL_TEXTURE_MIN_FILTER,GL_TEXTURE_MAG_FILTER})glTexParameteri(GL_TEXTURE_EXTERNAL_OES,p,GL_LINEAR);
         for(int p:new int[]{GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T})glTexParameteri(GL_TEXTURE_EXTERNAL_OES,p,GL_CLAMP_TO_EDGE);
         feed=new SurfaceTexture(v[0]);
+        glActiveTexture(GL_TEXTURE1);glGenTextures(1,v,0);glBindTexture(GL_TEXTURE_2D,v[0]);
+        for(int param:new int[]{GL_TEXTURE_MIN_FILTER,GL_TEXTURE_MAG_FILTER})glTexParameteri(GL_TEXTURE_2D,param,GL_LINEAR);
+        for(int param:new int[]{GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T})glTexParameteri(GL_TEXTURE_2D,param,GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,Looks.WIDTH,Looks.HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,Looks.atlas());
+        glUniform1i(glGetUniformLocation(program,"atlas"),1);
+        glUniform1f(glGetUniformLocation(program,"rows"),Looks.HEIGHT);
+        glActiveTexture(GL_TEXTURE0);
+        sample=eglCreatePbufferSurface(display,cfg,new int[]{EGL_WIDTH,128,EGL_HEIGHT,128,EGL_NONE},0);
         feed.setDefaultBufferSize(width,width*9/16);
         input=new Surface(feed);
     }
@@ -74,6 +89,8 @@ final class Pipeline {
         glUniformMatrix4fv(glGetUniformLocation(program,"m"),1,false,matrix,0);
         glUniform1i(glGetUniformLocation(program,"look"),look);
         glUniform1f(glGetUniformLocation(program,"amount"),amount);
+        glUniform1f(glGetUniformLocation(program,"zebra"),dest==screen?zebra*.01f:0);
+        glUniform1f(glGetUniformLocation(program,"flatMode"),flat?1:0);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     }
     void frame(Crop crop,int rotation,int w,int h,int look,float amount,boolean monitor){
@@ -88,6 +105,34 @@ final class Pipeline {
         }
         draw(screen,w,h,crop.uv(rotation,false),look,amount);
         check(eglSwapBuffers(display,screen));
+    }
+    int[] readHistogram(Crop crop,int rotation,int look,float amount){
+        long now=System.nanoTime();
+        if(now<nextMeter || sample==EGL_NO_SURFACE)return null;
+        nextMeter=now+160000000L;
+        try{
+            draw(sample,128,72,crop.uv(rotation,false),look,amount);
+            meter.clear();
+            glReadPixels(0,0,128,72,GL_RGBA,GL_UNSIGNED_BYTE,meter);
+            return Looks.histogram(meter);
+        }finally{bind(screen);}
+    }
+    Bitmap[] thumbnails(Crop crop,int rotation){
+        if(sample==EGL_NO_SURFACE)return null;
+        Bitmap[] result=new Bitmap[Looks.names.length];
+        ByteBuffer pixels=ByteBuffer.allocateDirect(112*112*4);
+        float[] coords=crop.uv(rotation,true);
+        float ratio=(float)crop.w/crop.h;
+        for(int i=0;i<8;i+=2)coords[i]=.5f+(coords[i]-.5f)/ratio;
+        try{
+            for(int k=0;k<result.length;k++){
+                draw(sample,112,112,coords,k,1);
+                pixels.clear();glReadPixels(0,0,112,112,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+                result[k]=Bitmap.createBitmap(112,112,Bitmap.Config.ARGB_8888);
+                result[k].copyPixelsFromBuffer(pixels);
+            }
+            return result;
+        }finally{bind(screen);}
     }
     Bitmap photo(Crop crop,int rot,int look,float amount){
         int w=rot%180==0?crop.w:crop.h,h=rot%180==0?crop.h:crop.w;
@@ -110,6 +155,7 @@ final class Pipeline {
         if(display==null)return;
         detach();
         eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+        if(sample!=null && sample!=EGL_NO_SURFACE)eglDestroySurface(display,sample);
         if(screen!=null)eglDestroySurface(display,screen);
         if(ctx!=null)eglDestroyContext(display,ctx);
         eglTerminate(display);eglReleaseThread();
