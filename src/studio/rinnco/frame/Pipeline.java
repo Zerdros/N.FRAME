@@ -26,6 +26,7 @@ final class Pipeline {
     long previousTexture=-1;
     private EGLSurface current;
     private ByteBuffer photoPixels;
+    int correction;
     int zebra;
     boolean flat,ten;
     volatile boolean softwareLog;
@@ -161,7 +162,8 @@ final class Pipeline {
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     }
     void frame(Crop crop,int rotation,int w,int h,int look,float amount,boolean monitor){
-        bind(screen);feed.updateTexImage();feed.getTransformMatrix(matrix);
+        bind(screen);feed.updateTexImage();feed.getTransformMatrix(matrix);if(correction==0)Crop.sensorAxes(matrix);
+        else Crop.adjust(matrix,correction);
         if(ten){
             int ds=feed.getDataSpace();
             check(android.hardware.DataSpace.getTransfer(ds)==android.hardware.DataSpace.TRANSFER_HLG);
@@ -171,8 +173,6 @@ final class Pipeline {
         long stamp=feed.getTimestamp();
         if(stamp==previousTexture)return;
         previousTexture=stamp;
-        Diagnostics diag=Diagnostics.active;
-        if(diag!=null)diag.frames++;
         if(previewRotation!=rotation){
             previewRotation=rotation;
             previewUV=crop.uv(rotation,false);
@@ -185,7 +185,6 @@ final class Pipeline {
             draw(encoder,crop.w,crop.h,captureUV,Grade.fileLook(look,amount,monitor),amount);
             EGLExt.eglPresentationTimeANDROID(display,encoder,lastStamp+offset);
             check(eglSwapBuffers(display,encoder));
-            if(diag!=null)diag.submitted++;
         }
         if(encoder!=null && economy && (skip=!skip))return;
         draw(screen,w,h,previewUV,look,amount);

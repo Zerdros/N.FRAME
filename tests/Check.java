@@ -1,6 +1,11 @@
 package studio.rinnco.frame;
 class Check {
  public static void main(String[] args){
+  float[] base={.8f,0,0,0,0,-.9f,0,0,0,0,1,0,.1f,.95f,0,1};
+  for(int n=0;n<3;n++){
+    float[] m=base.clone();if(n>0)Crop.adjust(m,n);Crop.sensorAxes(m);
+    for(int i=0;i<16;i++)assert Math.abs(m[i]-base[i])<.00001;
+  }
   for(int width:new int[]{1920,3840})for(int mode=0;mode<4;mode++){
     Crop c=new Crop(width,mode);
     String[] r=Crop.names[mode].split(":");
