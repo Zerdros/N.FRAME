@@ -2,7 +2,7 @@ package studio.rinnco.frame;
 
 import android.app.*;
 import android.content.*;
-import android.content.pm.ActivityInfo;
+
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -19,7 +19,10 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     static final int[] levels={0,70,80,90,95,100};
     volatile boolean economy;
     volatile int profile;
-    boolean ten;
+    boolean ten,preferTen=true;
+    OrientationEventListener orientation;
+    volatile int tilt;
+    int captureTilt;
     Runnable previewCards,showOutput;
     String logSource="…";
     volatile int zebra;
@@ -76,7 +79,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         if(b!=null){
-            lastResult=b.getString("lastResult");correction=b.getInt("correction");mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
+            preferTen=b.getBoolean("preferTen",true);lastResult=b.getString("lastResult");correction=b.getInt("correction");mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
             front=b.getBoolean("front");sound=b.getBoolean("sound");look=b.getInt("look");
             amount=b.getFloat("amount");monitor=b.getBoolean("monitor");grid=b.getInt("grid",1);
             zebra=b.getInt("zebra");economy=b.getBoolean("economy");profile=b.getInt("profile");ten=b.getBoolean("ten");
@@ -84,6 +87,11 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             focus=b.getFloat("focus");zoom=b.getFloat("zoom");
             if(b.getString("last")!=null)last=Uri.parse(b.getString("last"));
         }
+        orientation=new OrientationEventListener(this){
+            public void onOrientationChanged(int degrees){
+                if(degrees>=0)tilt=VideoMode.quadrant(tilt,degrees);
+            }
+        };
         controlsThread.start();camera=new Handler(controlsThread.getLooper());
         thread.start();worker=new Handler(thread.getLooper());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -198,23 +206,16 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         String[] labels=ten?new String[]{"24 FPS","30 FPS","60 FPS"}:new String[]{"24 FPS","30 FPS"};
         if(errors!=null)for(int i=0;i<labels.length;i++)
             if(errors[i]!=null)labels[i]+=" · недоступно";
-        choose(ten?"4K · N-Log 10 бит":"Частота кадров",labels,fps==24?0:fps==30?1:2,n->{
+        choose(ten?(width==3840?"4K":"FHD")+" · N-Log 10 бит":"Частота кадров",labels,fps==24?0:fps==30?1:2,n->{
             if(errors!=null&&errors[n]!=null){toast(errors[n]);return;}
             format(width,VideoMode.rates[n],mode);
         });
     }
     void format(int nextWidth,int nextFps,int nextMode){
         if(width==nextWidth&&fps==nextFps&&mode==nextMode&&live)return;
-        boolean keep=ten&&nextWidth==3840&&nextMode==0;
-        Runnable change=()->{
-            ten=keep;width=nextWidth;fps=keep?nextFps:Math.min(30,nextFps);mode=nextMode;
-            if(shutter<fps)shutter=fps;
-            restart();
-        };
-        if(!ten||keep){change.run();return;}
-        new AlertDialog.Builder(this).setTitle("Перейти на 8 бит?")
-            .setMessage("10 бит доступны в 4K · 16:9. Для выбранного формата N-Log продолжит работать в 8 бит · "+Math.min(30,nextFps)+" FPS.")
-            .setNegativeButton("Отмена",null).setPositiveButton("Перейти",(d,i)->change.run()).show();
+        width=nextWidth;mode=nextMode;fps=ten?nextFps:Math.min(30,nextFps);
+        shutter=Math.max(shutter,fps);
+        restart();
     }
     void update(){shutter=Math.max(fps,shutter);refresh();if(engine!=null)camera.post(engine::apply);}
     void refresh(){
@@ -349,16 +350,16 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         Runnable depthUI=()->{
             depth.removeAllViews();
             if(profile!=Grade.LOG)return;
-            segments(depth,new String[]{"8 бит","10 бит · 4K"},ten?1:0,i->{
+            segments(depth,new String[]{"8 бит","10 бит"},ten?1:0,i->{
                 if(ten==(i==1))return;
-                ten=i==1;
-                if(ten){width=3840;mode=0;}else fps=Math.min(fps,30);
+                preferTen=ten=i==1;
+                if(!ten)fps=Math.min(fps,30);
                 restart();
             });
         };
         segments(box,Grade.names,profile,i->{
             if(profile==i)return;
-            profile=i;ten=false;fps=Math.min(fps,30);logSource="…";depthUI.run();restart();
+            profile=i;ten=i==Grade.LOG&&preferTen;fps=Math.min(fps,30);logSource="…";depthUI.run();restart();
         });
         box.addView(depth,-1,-2);depthUI.run();
         TextView rates=caption(box,"Выбрать FPS  ▾");
@@ -418,7 +419,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             int effect=Grade.fileLook(look,amount,monitor);
             String base=Grade.names[profile]+(ten?" · 10 бит":profile==Grade.LOG?" · "+logSource:"");
             String suffix=effect==0?" без LUT":" + "+looks[effect]+" "+Math.round(amount*100)+"%";
-            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · 3840×2160 · "+fps+" fps · 16:9":profile==Grade.LOG?
+            Crop size=new Crop(width,mode);
+            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · "+size.w+"×"+size.h+" · "+fps+" fps · "+Crop.names[mode]:profile==Grade.LOG?
                 "N-Log · экспериментальный · 8 бит":"SDR · 8 бит"));
         };
         showOutput.run();
@@ -434,7 +436,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         }catch(Exception e){toast("Снимки и видео сохраняются в DCIM/N.FRAME");}
     }
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
-    void lock(){busy=true;setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LOCKED);}
+    void lock(){busy=true;captureTilt=tilt;}
     void recording(){rec=true;busy=false;start=SystemClock.elapsedRealtime();take.invalidate();tick();}
     void tick(){
         if(!rec)return;
@@ -454,7 +456,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             timer.removeCallbacks(tickTask);rec=busy=false;take.invalidate();timer.setText("● 00:00:00");
             if(note!=null)Toast.makeText(this,note,Toast.LENGTH_LONG).show();
             else toast(u==null?"Сохранение не удалось. Попробуй FHD, 16:9":"Сохранено в DCIM/N.FRAME");
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+
         });
     }
     boolean allowed(String permission){return checkSelfPermission(permission)==0;}
@@ -467,7 +469,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         refresh();
         if(previewCards!=null)previewCards.run();
     }
-    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(fps==24?"\nНажми для FHD · 8 бит":"\nНажми для 4K · 24 FPS"):"Камера недоступна\nПовторить в FHD");}
+    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(fps==24?"\nНажми для FHD · 8 бит":"\nНажми для 24 FPS"):"Камера недоступна\nПовторить в FHD");}
     void shutdown(){view.removeCallbacks(reopen);guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
     final Runnable reopen=this::open;
     void restart(){
@@ -489,8 +491,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         open();if(engine!=null){engine.w=w;engine.h=h;}
     }
     public void surfaceDestroyed(SurfaceHolder holder){shutdown();}
-    @Override protected void onResume(){super.onResume();resumed=true;open();}
-    @Override protected void onPause(){resumed=false;shutdown();super.onPause();}
+    @Override protected void onResume(){super.onResume();orientation.enable();resumed=true;open();}
+    @Override protected void onPause(){orientation.disable();resumed=false;shutdown();super.onPause();}
     @Override protected void onDestroy(){timer.removeCallbacks(tickTask);
         worker.post(()->{files.shutdown();camera.postDelayed(controlsThread::quitSafely,1500);thread.quitSafely();});super.onDestroy();}
     @Override public void onRequestPermissionsResult(int n,String[] p,int[] g){
@@ -500,7 +502,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     }
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);
-        b.putString("lastResult",lastResult);b.putInt("correction",correction);b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
+        b.putBoolean("preferTen",preferTen);b.putString("lastResult",lastResult);b.putInt("correction",correction);b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
         b.putFloat("amount",amount);b.putBoolean("monitor",monitor);b.putBoolean("front",front);
         b.putBoolean("sound",sound);b.putInt("grid",grid);b.putInt("zebra",zebra);b.putBoolean("economy",economy);b.putInt("profile",profile);b.putBoolean("ten",ten);b.putBoolean("wb",wb);
         b.putInt("iso",iso);b.putInt("shutter",shutter);b.putFloat("zoom",zoom);b.putFloat("focus",focus);

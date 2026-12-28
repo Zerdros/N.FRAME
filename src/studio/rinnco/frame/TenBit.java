@@ -10,8 +10,7 @@ import static android.hardware.camera2.CameraCharacteristics.*;
 import static android.media.MediaCodecInfo.CodecProfileLevel.*;
 
 final class TenBit {
-    static final int WIDTH=3840,HEIGHT=2160;
-    static String problem(CameraCharacteristics info,int fps){
+    static String problem(CameraCharacteristics info,int fps,int width,Crop crop){
         try{
             DynamicRangeProfiles profiles=info.get(REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
             if(profiles==null||!profiles.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10))return "Нет HLG10";
@@ -19,30 +18,26 @@ final class TenBit {
             if(targets==null||!Arrays.asList(targets).contains(new Range<>(fps,fps)))return "Нет фиксированной частоты Camera2";
             android.hardware.camera2.params.StreamConfigurationMap map=info.get(SCALER_STREAM_CONFIGURATION_MAP);
             if(map!=null){
-                android.util.Size size=new android.util.Size(WIDTH,HEIGHT);
+                android.util.Size size=new android.util.Size(width,width*9/16);
                 Class<android.graphics.SurfaceTexture> type=android.graphics.SurfaceTexture.class;
-                if(!Arrays.asList(map.getOutputSizes(type)).contains(size))return "Нет потока 4K";
-                if(!VideoMode.fastEnough(map.getOutputMinFrameDuration(type,size),fps))return "Камера медленнее в 4K";
+                if(!Arrays.asList(map.getOutputSizes(type)).contains(size))return "Размер потока недоступен";
+                if(!VideoMode.fastEnough(map.getOutputMinFrameDuration(type,size),fps))return "Камера медленнее в этом размере";
             }
-            return encoders(fps).isEmpty()?"Нет подходящего HEVC Main10":null;
+            return encoders(fps,crop).isEmpty()?"Нет подходящего HEVC Main10":null;
         }catch(RuntimeException e){return "Не удалось проверить режим";}
     }
-    private static volatile List<String>[] cached;
-    @SuppressWarnings("unchecked")
-    static synchronized List<String> encoders(int fps){
-        if(cached==null)cached=new List[VideoMode.rates.length];
-        int i=Arrays.binarySearch(VideoMode.rates,fps);
-        if(i<0)return Collections.emptyList();
-        if(cached[i]==null)cached[i]=Collections.unmodifiableList(findEncoders(fps));
-        return cached[i];
+    private static final Map<String,List<String>> cached=new HashMap<>();
+    static synchronized List<String> encoders(int fps,Crop crop){
+        String key=crop.w+"x"+crop.h+"@"+fps;
+        return cached.computeIfAbsent(key,k->Collections.unmodifiableList(findEncoders(fps,crop)));
     }
-    private static List<String> findEncoders(int fps){
+    private static List<String> findEncoders(int fps,Crop crop){
         List<String> names=new ArrayList<>();
         for(MediaCodecInfo codec:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
             if(!codec.isEncoder()||!codec.isHardwareAccelerated()||codec.isAlias())continue;
             try{
                 MediaCodecInfo.CodecCapabilities caps=codec.getCapabilitiesForType("video/hevc");
-                if(!caps.getVideoCapabilities().areSizeAndRateSupported(WIDTH,HEIGHT,fps)
+                if(!caps.getVideoCapabilities().areSizeAndRateSupported(crop.w,crop.h,fps)
                     ||!caps.getVideoCapabilities().getBitrateRange().contains(VideoMode.bitrate(fps)))continue;
                 boolean surface=false;
                 for(int fmt:caps.colorFormats)if(fmt==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)surface=true;
@@ -57,19 +52,20 @@ final class TenBit {
     }
     static final class Result {
         boolean main10;
+        String dimensions="";
         boolean complete,audioTrack;
         long videoUs,audioUs;
         final Cadence cadence;
         Result(int fps){cadence=new Cadence(fps);}
         String note(boolean ten){
-            String format=ten?(main10?"4K Main10":"Main10 не подтверждён"):"AVC";
+            String format=ten?(main10?dimensions+" Main10":"Main10 не подтверждён"):"AVC";
             if(!complete)return format+" · проверка FPS прервана";
             if(cadence.count<12)return format+" · короткая запись";
             return String.format(Locale.US,"%s · %.2f кадр/с",format,cadence.average())+
                 (cadence.warn()?" · нестабильно · паузы: "+cadence.gaps+" · макс. "+Math.round(cadence.longest/1000.)+" мс":"");
         }
     }
-    static Result inspect(FileDescriptor fd,int fps){
+    static Result inspect(FileDescriptor fd,int fps,Crop crop){
         Result r=new Result(fps);
         MediaExtractor ex=new MediaExtractor();
         try{
@@ -83,8 +79,9 @@ final class TenBit {
                 if(mime.startsWith("audio/")){r.audioTrack=true;r.audioUs=duration;}
                 if(!mime.startsWith("video/")||video>=0)continue;
                 video=i;r.videoUs=duration;
-                r.main10="video/hevc".equals(mime) && f.getInteger(MediaFormat.KEY_WIDTH)==WIDTH &&
-                    f.getInteger(MediaFormat.KEY_HEIGHT)==HEIGHT && Hevc.main10Uhd(f.getByteBuffer("csd-0"));
+                r.dimensions=crop.w+"×"+crop.h;
+                r.main10="video/hevc".equals(mime) && f.getInteger(MediaFormat.KEY_WIDTH)==crop.w &&
+                    f.getInteger(MediaFormat.KEY_HEIGHT)==crop.h && Hevc.main10(f.getByteBuffer("csd-0"),crop.w,crop.h);
             }
             if(video>=0){
                 ex.selectTrack(video);

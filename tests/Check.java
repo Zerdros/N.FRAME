@@ -1,6 +1,12 @@
 package studio.rinnco.frame;
 class Check {
  public static void main(String[] args){
+  assert VideoMode.quadrant(0,49)==0;
+  assert VideoMode.quadrant(0,270)==270;
+  assert VideoMode.quadrant(270,359)==0;
+  assert VideoMode.mediaAngle(90,270,false)==0;
+  assert VideoMode.mediaAngle(90,90,false)==180;
+  assert VideoMode.mediaAngle(270,270,true)==0;
   assert VideoMode.fastEnough(16666667,60);
   assert !VideoMode.fastEnough(33333333,60);
   assert VideoMode.fastEnough(33333333,30);

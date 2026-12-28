@@ -6,6 +6,13 @@ final class VideoMode {
     static boolean fastEnough(long ns,int fps){
         return ns==0 || ns*fps<=1002000000L;
     }
+    static int quadrant(int previous,int degrees){
+        int next=((degrees+45)/90*90)%360;
+        return Math.abs((degrees-next+540)%360-180)<=32?next:previous;
+    }
+    static int mediaAngle(int preview,int tilt,boolean front){
+        return (preview+(front?-tilt:tilt)+360)%360;
+    }
     static int orientation(int sensor,int display,boolean front,boolean landscape,int correction){
         int angle=(sensor+(front?display:-display)+360)%360;
         // A sideways sensor frame needs opposite aspect in a portrait window.

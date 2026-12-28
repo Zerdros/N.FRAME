@@ -21,7 +21,7 @@ final class Hevc {
         while(bits(1)==0)if(++zeros>25)throw new IllegalArgumentException();
         return (1<<zeros)-1+bits(zeros);
     }
-    private boolean valid(){
+    private boolean valid(int width,int height){
         pos=4;
         int layers=bits(3);
         pos++; // temporal nesting
@@ -38,9 +38,10 @@ final class Hevc {
         if(ue()!=1)return false; // 4:2:0
         int w=ue(),h=ue();
         if(bits(1)!=0){w-=2*(ue()+ue());h-=2*(ue()+ue());}
-        return w==3840 && h==2160 && ue()==2 && ue()==2;
+        return w==width && h==height && ue()==2 && ue()==2;
     }
-    static boolean main10Uhd(ByteBuffer input){
+    static boolean main10Uhd(ByteBuffer input){return main10(input,3840,2160);}
+    static boolean main10(ByteBuffer input,int width,int height){
         if(input==null)return false;
         ByteBuffer b=input.duplicate();
         try{
@@ -54,7 +55,7 @@ final class Hevc {
                     if(zeros>=2 && v==3){zeros=0;continue;}
                     data.put(v);zeros=v==0?zeros+1:0;
                 }
-                return new Hevc(java.util.Arrays.copyOf(data.array(),data.position())).valid();
+                return new Hevc(java.util.Arrays.copyOf(data.array(),data.position())).valid(width,height);
             }
         }catch(RuntimeException malformed){return false;}
         return false;

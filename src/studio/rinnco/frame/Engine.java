@@ -137,12 +137,12 @@ final class Engine {
                 int selected=-1;
                 for(int i=0;i<checks.length;i++){
                     int rate=VideoMode.rates[i];
-                    checks[i]=TenBit.problem(info,rate);
+                    checks[i]=TenBit.problem(info,rate,width,crop);
                     if(rate==fps)selected=i;
                 }
                 problems=checks;
                 stage=selected<0?"Частота":fps+" FPS · "+checks[selected];
-                if(profile!=Grade.LOG||crop.w!=3840||crop.h!=2160||selected<0||checks[selected]!=null){
+                if(profile!=Grade.LOG||selected<0||checks[selected]!=null){
                     fail();return;
                 }
             }
@@ -279,7 +279,7 @@ final class Engine {
     void photo(){
         if(closed){ui.saved(null,null);return;}
         try{
-            Bitmap bitmap=pipe.photo(crop,rotation,Grade.fileLook(ui.look,ui.amount,ui.monitor),ui.amount);
+            Bitmap bitmap=pipe.photo(crop,VideoMode.mediaAngle(rotation,ui.captureTilt,front),Grade.fileLook(ui.look,ui.amount,ui.monitor),ui.amount);
             ui.files.execute(()->savePhoto(bitmap));
         }catch(RuntimeException|OutOfMemoryError e){ui.saved(null,"Недостаточно ресурсов для фото · попробуй FHD");}
     }
@@ -297,6 +297,7 @@ final class Engine {
         if(closed){ui.saved(null,null);return;}
         if(recorder!=null||hardware!=null)return;
         try{
+            int angle=VideoMode.mediaAngle(rotation,ui.captureTilt,front);
             warning=null;withAudio=sound;
             if(CaptureGuard.low(available(),bitrate(),true)){
                 ui.saved(null,"Недостаточно места для видео");return;
@@ -305,7 +306,7 @@ final class Engine {
             fd=resolver.openFileDescriptor(pending,"rw");
             if(ten){
                 hardware=new HardwareVideo(()->worker.post(()->{if(hardware!=null)interrupt("Сбой кодировщика");}));
-                sink=hardware.prepare(fd.getFileDescriptor(),rotation,sound,fps);
+                sink=hardware.prepare(fd.getFileDescriptor(),angle,sound,fps,crop);
                 pipe.attach(sink);
                 pipe.originNs=hardware.start();
                 started=true;monitor();
@@ -325,7 +326,7 @@ final class Engine {
                 recorder.setAudioSamplingRate(48000);
                 recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
             }
-            recorder.setOrientationHint(rotation);
+            recorder.setOrientationHint(angle);
             recorder.setOutputFile(fd.getFileDescriptor());
             recorder.setOnErrorListener((r,a,b)->{if(r==recorder)interrupt("Сбой AVC");});
             recorder.prepare();
@@ -365,7 +366,7 @@ final class Engine {
             }
             try{
                 if(ok && file!=null){
-                    TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps);
+                    TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps,crop);
                     if(ten)videoName=videoName.replace("PENDING",result.main10?"10BIT":"CHECK");
                     note=result.note(ten)+" · цель "+fps;
                     if(result.complete)note+=CaptureGuard.audioWarning(audioExpected,result.audioTrack,result.videoUs,result.audioUs);

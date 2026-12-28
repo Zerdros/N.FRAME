@@ -41,8 +41,8 @@ final class HardwareVideo {
     }
     HardwareVideo(Runnable error){this.error=error;}
 
-    Surface prepare(FileDescriptor output,int rotation,boolean sound,int fps)throws IOException{
-        MediaFormat f=createVideoFormat(MIMETYPE_VIDEO_HEVC,TenBit.WIDTH,TenBit.HEIGHT);
+    Surface prepare(FileDescriptor output,int rotation,boolean sound,int fps,Crop crop)throws IOException{
+        MediaFormat f=createVideoFormat(MIMETYPE_VIDEO_HEVC,crop.w,crop.h);
         f.setInteger(KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(KEY_PROFILE,HEVCProfileMain10);
         f.setInteger(KEY_FRAME_RATE,fps);
@@ -54,7 +54,7 @@ final class HardwareVideo {
         // Custom N-Log is already baked into RGB. Do not tag this as HLG.
         f.setInteger(KEY_COLOR_TRANSFER,COLOR_TRANSFER_SDR_VIDEO);
         Surface surface=null;
-        for(String name:TenBit.encoders(fps)){
+        for(String name:TenBit.encoders(fps,crop)){
             MediaCodec candidate=null;
             try{
                 candidate=MediaCodec.createByCodecName(name);
