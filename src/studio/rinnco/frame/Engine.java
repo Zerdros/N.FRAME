@@ -134,6 +134,7 @@ final class Engine {
             }
             if(id==null){fail();return;}
             rotation=VideoMode.orientation(info.get(SENSOR_ORIENTATION),displayAngle,front,landscape,correction);
+            requested=TenBit.target(info,fps);
             if(ten){
                 String[] checks=new String[VideoMode.rates.length];
                 int selected=-1;
@@ -142,7 +143,6 @@ final class Engine {
                     checks[i]=TenBit.problem(info,rate,width,crop);
                     if(rate==fps)selected=i;
                 }
-                requested=TenBit.target(info,fps);
                 sixty=TenBit.target(info,60);
                 problems=checks;
                 stage=selected<0?"Частота":fps+" FPS · "+checks[selected];
@@ -150,7 +150,7 @@ final class Engine {
                     fail();return;
                 }
             }
-            stage="10-битный OpenGL";
+            stage=ten?"10-битный OpenGL":"OpenGL";
             pipe.open(out,width,ten);
             pipe.flat=profile==Grade.FLAT;
             awaitingCurve=!ten && profile==Grade.LOG && supportsCurve();
@@ -165,7 +165,7 @@ final class Engine {
                         return;
                     }
                     pipe.zebra=ui.zebra;pipe.economy=ui.economy;
-                    stage="Кадр HLG10 или вывод GPU";
+                    stage=ten?"Кадр HLG10 или вывод GPU":"Вывод GPU";
                     long before=pipe.lastStamp;
                     pipe.frame(crop,rotation,w,h,ui.look,ui.amount,ui.monitor);
                     if(started&&pipe.lastStamp!=before)lastFrameMs=SystemClock.elapsedRealtime();
@@ -175,7 +175,7 @@ final class Engine {
                     }
                 }catch(Exception e){fail();}
             },worker);
-            stage="Поток камеры HLG10";
+            stage=ten?"Поток камеры HLG10":"Поток камеры";
             CameraDevice.StateCallback state=new CameraDevice.StateCallback(){
                 public void onOpened(CameraDevice d){
                     if(closed){d.close();return;}
@@ -222,7 +222,7 @@ final class Engine {
                 b.set(CaptureRequest.SCALER_ROTATE_AND_CROP,m);
             Range<Float> zoom=info.get(CONTROL_ZOOM_RATIO_RANGE);
             if(zoom!=null)b.set(CaptureRequest.CONTROL_ZOOM_RATIO,zoom.clamp(ui.zoom));
-            Range<Integer> range=ten?requested:TenBit.target(info,fps);
+            Range<Integer> range=requested;
             if(range!=null)b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
             if(Boolean.TRUE.equals(info.get(CONTROL_AWB_LOCK_AVAILABLE)))b.set(CaptureRequest.CONTROL_AWB_LOCK,ui.wb);
             Float near=info.get(LENS_INFO_MINIMUM_FOCUS_DISTANCE);
@@ -347,6 +347,7 @@ final class Engine {
         if(watch!=null){ui.camera.removeCallbacks(watch);watch=null;}
         String reason=warning;
         boolean audioExpected=withAudio;
+        int floor=requested==null||ui.iso>0?fps:requested.getLower();
         ui.runOnUiThread(ui::saving);
         pipe.detach();
         HardwareVideo hw=hardware;hardware=null;
@@ -369,13 +370,16 @@ final class Engine {
             }
             try{
                 if(ok && file!=null){
-                    TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps,crop);
+                    TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps,floor,crop);
                     if(ten)videoName=videoName.replace("PENDING",result.main10?"10BIT":"CHECK");
-                    note=result.note(ten)+" · цель "+fps;
+                    note=result.note(ten)+(floor==fps?" · цель "+fps:" · диапазон "+floor+"–"+fps);
                     if(result.complete)note+=CaptureGuard.audioWarning(audioExpected,result.audioTrack,result.videoUs,result.audioUs);
                     if(hw!=null && hw.interrupted())note="Запись прервана · "+note;
                 }
-            }catch(RuntimeException e){note="Файл сохранён без проверки";}
+            }catch(RuntimeException e){
+                if(ten)videoName=videoName.replace("PENDING","CHECK");
+                note="Файл сохранён без проверки";
+            }
             finally{
                 if(file!=null)try{file.close();}catch(IOException ignored){}
             }

@@ -7,6 +7,11 @@ final class VideoMode {
     static boolean betterRange(int target,int lower,int upper,int best){
         return upper==target && lower>best && lower<=upper && (lower==upper||target==60);
     }
+    static int retryRate(int failed,String[] problems){
+        if(failed==60 && (problems==null||problems[1]==null))return 30;
+        if(failed!=24 && (problems==null||problems[0]==null))return 24;
+        return 0;
+    }
     static int bitrate(int fps){return fps==60?80000000:fps==30?50000000:40000000;}
     static boolean fastEnough(long ns,int fps){
         return ns==0 || ns*fps<=1002000000L;

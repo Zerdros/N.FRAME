@@ -63,17 +63,15 @@ final class TenBit {
         boolean complete,audioTrack;
         long videoUs,audioUs;
         final Cadence cadence;
-        Result(int fps){cadence=new Cadence(fps);}
+        Result(int fps,int floor){cadence=new Cadence(fps,floor);}
         String note(boolean ten){
             String format=ten?(main10?dimensions+" Main10":"Main10 не подтверждён"):"AVC";
             if(!complete)return format+" · проверка FPS прервана";
-            if(cadence.count<12)return format+" · короткая запись";
-            return String.format(Locale.US,"%s · %.2f кадр/с",format,cadence.average())+
-                (cadence.warn()?" · нестабильно · паузы: "+cadence.gaps+" · макс. "+Math.round(cadence.longest/1000.)+" мс":"");
+            return format+" · "+cadence.summary();
         }
     }
-    static Result inspect(FileDescriptor fd,int fps,Crop crop){
-        Result r=new Result(fps);
+    static Result inspect(FileDescriptor fd,int fps,int floor,Crop crop){
+        Result r=new Result(fps,floor);
         MediaExtractor ex=new MediaExtractor();
         try{
             ex.setDataSource(fd);

@@ -14,6 +14,16 @@ public class CadenceCheck {
             assert late.warn() && late.gaps==1 && late.count==total-1;
             assert Math.abs(late.average()-fps)<.01;
         }
+        Cadence variable=new Cadence(60,30),fixed=new Cadence(60);
+        for(int i=0;i<=300;i++){
+            variable.add(i*1000000L/30);fixed.add(i*1000000L/30);
+        }
+        variable.finish();fixed.finish();
+        assert variable.gaps==0 && !variable.warn() && !variable.targetMet();
+        assert variable.shortfall()==300 && variable.summary().contains("ниже цели");
+        assert fixed.gaps==300 && fixed.warn();
+        variable.add(10100000L);variable.finish();
+        assert variable.gaps==1 && variable.warn();
         Cadence dup=new Cadence(24);
         dup.add(0);dup.add(0);dup.add(83333);dup.finish();
         assert dup.repeated==1 && dup.gaps==1 && dup.warn();

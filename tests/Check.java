@@ -1,6 +1,10 @@
 package studio.rinnco.frame;
 class Check {
  public static void main(String[] args){
+  assert VideoMode.retryRate(60,new String[]{null,null,"no"})==30;
+  assert VideoMode.retryRate(60,new String[]{null,"no","no"})==24;
+  assert VideoMode.retryRate(30,new String[]{"no","no",null})==0;
+  assert VideoMode.retryRate(24,null)==0;
   assert VideoMode.betterRange(60,30,60,-1);
   assert VideoMode.betterRange(60,60,60,30);
   assert !VideoMode.betterRange(60,15,60,30);

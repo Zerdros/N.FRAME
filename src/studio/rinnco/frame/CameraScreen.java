@@ -151,8 +151,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         message.setOnClickListener(v->{
             if(rec||busy)return;
             if(!allowed(CAMERA))startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
-            else if(ten&&fps!=24){fps=24;restart();}
-            else{width=1920;fps=24;front=false;ten=false;profile=Grade.STANDARD;reset();restart();}
+            else if(ten&&retryRate()!=0){fps=retryRate();restart();}
+            else{width=1920;fps=24;mode=0;correction=0;front=false;ten=false;profile=Grade.STANDARD;reset();restart();}
         });
         stage.addView(message,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
         rule(panel,1);manual=row(panel,land?55:65);rule(panel,1);
@@ -201,6 +201,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             d.dismiss();done.accept(n);
         }).show();
     }
+    boolean variable(){return ten&&fps==60&&engine!=null&&engine.sixty!=null&&engine.sixty.getLower()<60;}
     void fpsMenu(){
         String[] errors=ten&&engine!=null?engine.problems:null;
         String[] labels=ten?new String[]{"24 FPS","30 FPS","60 FPS"}:new String[]{"24 FPS","30 FPS"};
@@ -223,7 +224,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     void refresh(){
         settings.removeAllViews();manual.removeAllViews();lenses.removeAllViews();
         key(settings,(width==1920?"FHD":"4K")+" ▾",WHITE,()->choose("Разрешение",new String[]{"FHD · 1920 × 1080","4K · 3840 × 2160"},width==1920?0:1,n->format(n==0?1920:3840,fps,mode)));
-        key(settings,(ten&&fps==60&&engine!=null&&engine.sixty!=null&&engine.sixty.getLower()<60?"≤60":""+fps)+" FPS ▾",WHITE,this::fpsMenu).setTextSize(11);
+        key(settings,(variable()?"≤60":""+fps)+" FPS ▾",WHITE,this::fpsMenu).setTextSize(11);
         key(settings,Crop.names[mode],RED,()->choose("Формат кадра",Crop.names,mode,n->format(width,fps,n)));
         key(settings,sound?"ЗВУК +":"БЕЗ ЗВ.",sound?WHITE:GREY,()->{
             if(!sound&&!allowed(RECORD_AUDIO))requestPermissions(new String[]{RECORD_AUDIO},2);
@@ -246,8 +247,11 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             choose("ISO и выдержка",new String[]{"Авто","50","100","200","400","800","1600","3200"},-1,n->{iso=a[n];update();});
         });
         key(manual,"SHUTTER\n"+(iso==0?"AUTO":"1/"+shutter),WHITE,()->{
-            int[] a={0,48,60,96,120,250,500,1000};
-            choose("Выдержка",new String[]{"Авто","1/48","1/60","1/96","1/120","1/250","1/500","1/1000"},-1,n->{
+            int[] a=fps==60?new int[]{0,60,96,120,250,500,1000}:new int[]{0,48,60,96,120,250,500,1000};
+            String[] options=new String[a.length];
+            options[0]="Авто";
+            for(int j=1;j<a.length;j++)options[j]="1/"+a[j];
+            choose("Выдержка",options,-1,n->{
                 if(n==0)iso=0;else{if(iso==0)iso=100;shutter=Math.max(fps,a[n]);}update();
             });
         });
@@ -422,7 +426,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             String base=Grade.names[profile]+(ten?" · 10 бит":profile==Grade.LOG?" · "+logSource:"");
             String suffix=effect==0?" без LUT":" + "+looks[effect]+" "+Math.round(amount*100)+"%";
             Crop size=new Crop(width,mode);
-            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · "+size.w+"×"+size.h+" · "+fps+" fps · "+Crop.names[mode]:profile==Grade.LOG?
+            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · "+size.w+"×"+size.h+" · "+(variable()?"до 60":fps)+" fps · "+Crop.names[mode]:profile==Grade.LOG?
                 "N-Log · экспериментальный · 8 бит":"SDR · 8 бит"));
         };
         showOutput.run();
@@ -471,7 +475,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         refresh();
         if(previewCards!=null)previewCards.run();
     }
-    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(fps==24?"\nНажми для FHD · 8 бит":"\nНажми для 24 FPS"):"Камера недоступна\nПовторить в FHD");}
+    int retryRate(){return VideoMode.retryRate(fps,engine==null?null:engine.problems);}
+    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
     void shutdown(){view.removeCallbacks(reopen);guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
     final Runnable reopen=this::open;
     void restart(){
