@@ -55,21 +55,16 @@ final class Looks {
         return channel(y+(r-l)*s+cr)<<16 | channel(y+(g-l)*s+cg)<<8 | channel(y+(b-l)*s+cb);
     }
 
-    static ByteBuffer atlas(){
+    private static class Cache {
+        static final ByteBuffer table=generate().asReadOnlyBuffer();
+    }
+    static ByteBuffer atlas(){return Cache.table.duplicate();}
+    private static ByteBuffer generate(){
         ByteBuffer data=ByteBuffer.allocateDirect(WIDTH*HEIGHT*4);
         for(int k=0;k<names.length;k++)for(int g=0;g<N;g++)for(int b=0;b<N;b++)for(int r=0;r<N;r++){
             int rgb=grade(k,r/32f,g/32f,b/32f);
             data.put((byte)(rgb>>16)).put((byte)(rgb>>8)).put((byte)rgb).put((byte)255);
         }
         return data.flip();
-    }
-
-    static int[] histogram(ByteBuffer pixels){
-        int[] bins=new int[64];
-        for(int i=0;i<pixels.limit();i+=4){
-            int y=54*(pixels.get(i)&255)+183*(pixels.get(i+1)&255)+19*(pixels.get(i+2)&255);
-            bins[y>>10]++;
-        }
-        return bins;
     }
 }

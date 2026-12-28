@@ -17,18 +17,22 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     static final String[] looks=Looks.names;
     static final String[] grids={"Выкл.","3×3","4×4","Фи"};
     static final int[] levels={0,70,80,90,95,100};
-    volatile boolean hist=true;
+    volatile boolean economy;
     volatile int profile;
     boolean ten;
     Runnable previewCards,showOutput;
     String logSource="…";
     volatile int zebra;
     int grid=1;
-    int[] bins;
+    final Runnable tickTask=this::tick;
     ImageView gallery;
     TextView indicators;
     HandlerThread thread=new HandlerThread("Capture");
     Handler worker;
+    final HandlerThread controlsThread=new HandlerThread("Camera2");
+    Handler camera;
+    final java.util.concurrent.ExecutorService files=java.util.concurrent.Executors.newSingleThreadExecutor(
+        r->new Thread(r,"Media files"));
     Engine engine;
     volatile int iso,shutter=48,look;
     volatile float zoom=1,focus=-1,amount=.7f;
@@ -73,11 +77,12 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
             front=b.getBoolean("front");sound=b.getBoolean("sound");look=b.getInt("look");
             amount=b.getFloat("amount");monitor=b.getBoolean("monitor");grid=b.getInt("grid",1);
-            zebra=b.getInt("zebra");hist=b.getBoolean("hist",true);profile=b.getInt("profile");ten=b.getBoolean("ten");
+            zebra=b.getInt("zebra");economy=b.getBoolean("economy");profile=b.getInt("profile");ten=b.getBoolean("ten");
             iso=b.getInt("iso");shutter=b.getInt("shutter");wb=b.getBoolean("wb");
             focus=b.getFloat("focus");zoom=b.getFloat("zoom");
             if(b.getString("last")!=null)last=Uri.parse(b.getString("last"));
         }
+        controlsThread.start();camera=new Handler(controlsThread.getLooper());
         thread.start();worker=new Handler(thread.getLooper());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setDecorFitsSystemWindows(false);
@@ -93,7 +98,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             panel=new LinearLayout(this);panel.setOrientation(1);
         }
         header=row(panel,land?42:54);add(header,logo());timer=text("● 00:00:00",15,RED);add(header,timer);
-        TextView tools=text("⚙",25,WHITE);tools.setContentDescription("Сетка, гистограмма и зебра");
+        TextView tools=text("⚙",25,WHITE);tools.setContentDescription("Сетка, зебра и предпросмотр");
         tools.setOnClickListener(v->tools());header.addView(tools,dp(46),-1);
         rule(panel,1);
         settings=row(panel,42);
@@ -117,19 +122,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
                 for(int x:new int[]{-1,1})for(int y:new int[]{-1,1}){
                     float a=w*.5f+x*r,b=h*.5f+y*r*.7f;
                     c.drawLine(a,b,a-x*r*.28f,b,paint);c.drawLine(a,b,a,b-y*r*.28f,paint);
-                }
-                if(hist && bins!=null && h>dp(62)){
-                    float left=dp(8),bottom=h-dp(10),width=Math.min(w*.26f,dp(86)),height=dp(38);
-                    if(w<dp(245)||h<dp(125))bottom=height+dp(12);
-                    paint.setColor(0xa6000000);
-                    c.drawRoundRect(left,bottom-height,left+width,bottom,dp(5),dp(5),paint);
-                    int peak=1;for(int count:bins)peak=Math.max(peak,count);
-                    float step=(width-dp(8))/bins.length;
-                    paint.setColor(WHITE);
-                    for(int i=0;i<bins.length;i++){
-                        float x=left+dp(4)+i*step,base=bottom-dp(4);
-                        c.drawRect(x,base-(height-dp(8))*bins[i]/peak,x+step,base,paint);
-                    }
                 }
             }
         };
@@ -197,7 +189,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             d.dismiss();done.accept(n);
         }).show();
     }
-    void update(){refresh();if(engine!=null)worker.post(engine::apply);}
+    void update(){refresh();if(engine!=null)camera.post(engine::apply);}
     void refresh(){
         settings.removeAllViews();manual.removeAllViews();lenses.removeAllViews();
         key(settings,width==1920?"FHD":"4K",WHITE,()->{if(ten){color();return;}width=5760-width;restart();});
@@ -247,7 +239,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         fit();
     }
     void thumbnail(Uri uri){
-        worker.post(()->{
+        if(files.isShutdown())return;
+        files.execute(()->{
             try{
                 Bitmap bitmap=getContentResolver().loadThumbnail(uri,new android.util.Size(150,150),null);
                 runOnUiThread(()->{if(uri.equals(last))gallery.setImageBitmap(bitmap);});
@@ -304,8 +297,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         LinearLayout box=sheet("Видоискатель");
         caption(box,"Сетка");
         segments(box,grids,grid,i->{grid=i;guide.invalidate();});
-        caption(box,"Гистограмма яркости");
-        segments(box,new String[]{"Выкл.","Вкл."},hist?1:0,i->{hist=i==1;bins=null;guide.invalidate();});
+        caption(box,"Видоискатель при записи");
+        segments(box,new String[]{"Плавный","Экономный · ½"},economy?1:0,i->economy=i==1);
         caption(box,"Зебра · порог яркости, %");
         segments(box,new String[]{"—","70","80","90","95","100"},Arrays.binarySearch(levels,zebra),
             i->{zebra=levels[i];refresh();});
@@ -407,14 +400,19 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         if(!rec)return;
         long s=(SystemClock.elapsedRealtime()-start)/1000;
         timer.setText(String.format(Locale.US,"● %02d:%02d:%02d",s/3600,s/60%60,s%60));
-        timer.postDelayed(this::tick,500);
+        timer.postDelayed(tickTask,1000-(SystemClock.elapsedRealtime()-start)%1000);
+    }
+    void saving(){
+        if(isDestroyed())return;
+        timer.removeCallbacks(tickTask);
+        rec=false;busy=true;take.invalidate();timer.setText("Сохранение…");
     }
     void saved(Uri u,String note){
         runOnUiThread(()->{
-            if(isDestroyed())return;
+            if(isDestroyed()||isFinishing())return;
             if(u!=null){last=u;thumbnail(u);}
-            rec=busy=false;take.invalidate();timer.setText("● 00:00:00");
-            if(note!=null)Toast.makeText(this,u==null?"Запись 4K Main10 не удалась":note,Toast.LENGTH_LONG).show();
+            timer.removeCallbacks(tickTask);rec=busy=false;take.invalidate();timer.setText("● 00:00:00");
+            if(note!=null)Toast.makeText(this,u==null?"Запись не удалась":note,Toast.LENGTH_LONG).show();
             else toast(u==null?"Сохранение не удалось. Попробуй FHD, 16:9":"Сохранено в DCIM/N.FRAME");
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
         });
@@ -430,7 +428,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         if(previewCards!=null)previewCards.run();
     }
     void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+"\nНажми для FHD · 8 бит":"Камера недоступна\nПовторить в FHD");}
-    void shutdown(){bins=null;guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
+    void shutdown(){guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
     void restart(){shutdown();logSource="…";refresh();open();}
     void open(){
         if(engine!=null||!resumed)return;
@@ -448,7 +446,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     public void surfaceDestroyed(SurfaceHolder holder){shutdown();}
     @Override protected void onResume(){super.onResume();resumed=true;open();}
     @Override protected void onPause(){resumed=false;shutdown();super.onPause();}
-    @Override protected void onDestroy(){worker.postDelayed(thread::quitSafely,1500);super.onDestroy();}
+    @Override protected void onDestroy(){timer.removeCallbacks(tickTask);
+        worker.post(()->{files.shutdown();camera.postDelayed(controlsThread::quitSafely,1500);thread.quitSafely();});super.onDestroy();}
     @Override public void onRequestPermissionsResult(int n,String[] p,int[] g){
         super.onRequestPermissionsResult(n,p,g);
         if(n==2)sound=allowed(RECORD_AUDIO);
@@ -458,7 +457,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         super.onSaveInstanceState(b);
         b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
         b.putFloat("amount",amount);b.putBoolean("monitor",monitor);b.putBoolean("front",front);
-        b.putBoolean("sound",sound);b.putInt("grid",grid);b.putInt("zebra",zebra);b.putBoolean("hist",hist);b.putInt("profile",profile);b.putBoolean("ten",ten);b.putBoolean("wb",wb);
+        b.putBoolean("sound",sound);b.putInt("grid",grid);b.putInt("zebra",zebra);b.putBoolean("economy",economy);b.putInt("profile",profile);b.putBoolean("ten",ten);b.putBoolean("wb",wb);
         b.putInt("iso",iso);b.putInt("shutter",shutter);b.putFloat("zoom",zoom);b.putFloat("focus",focus);
         if(last!=null)b.putString("last",last.toString());
     }

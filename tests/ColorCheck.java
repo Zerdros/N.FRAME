@@ -22,16 +22,15 @@ class ColorCheck {
             }
             assert distinct.add(fingerprint);
         }
-        ByteBuffer patch=ByteBuffer.allocate(16);
-        patch.putInt(0xff).putInt(0x808080ff).putInt(0xffffffff).putInt(0xff0000ff);
-        int[] bins=Looks.histogram(patch);
-        assert bins[0]==1 && bins[32]==1 && bins[63]==1 && bins[13]==1;
-        assert Arrays.stream(bins).sum()==4;
+        ByteBuffer other=Looks.atlas();
+        assert table.isReadOnly() && other.isReadOnly();
+        other.position(10);
+        assert table.position()==0;
         if(args.length>0){
             byte[] data=new byte[table.remaining()];
             table.get(data);
             java.nio.file.Files.write(java.nio.file.Paths.get(args[0]),data);
         }
-        System.out.println("LUT atlas, neutral blacks and luma bins OK");
+        System.out.println("LUT atlas, neutral blacks and cache OK");
     }
 }

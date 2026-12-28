@@ -22,9 +22,9 @@ final class Engine {
     final boolean front,ten;
     final Crop crop;
     final int width,fps,displayAngle,profile;
-    String stage="Камера";
-    boolean awaitingCurve,confirmed;
-    int drain;
+    volatile String stage="Камера";
+    volatile boolean awaitingCurve,confirmed;
+    volatile int drain;
     void softwareFallback(){
         if(closed||!awaitingCurve)return;
         awaitingCurve=false;
@@ -65,10 +65,12 @@ final class Engine {
     };
     volatile int w,h;
     int rotation;
-    CameraDevice device;
-    CameraCaptureSession session;
+    volatile CameraDevice device;
+    volatile CameraCaptureSession session;
     CameraCharacteristics info;
-    boolean closed,ready,started;
+    volatile boolean closed;
+    boolean ready,started;
+    HardwareVideo hardware;
     MediaRecorder recorder;
     ParcelFileDescriptor fd;
     Uri pending;
@@ -82,6 +84,7 @@ final class Engine {
         worker.post(()->open(out));
     }
     void fail(){
+        if(Looper.myLooper()!=worker.getLooper()){worker.post(this::fail);return;}
         if(closed)return;
         close();
         ui.runOnUiThread(()->{if(ui.engine==this)ui.error(stage);});
@@ -116,15 +119,9 @@ final class Engine {
                         if(!awaitingCurve)drain--;
                         return;
                     }
-                    pipe.zebra=ui.zebra;
+                    pipe.zebra=ui.zebra;pipe.economy=ui.economy;
                     stage="Кадр HLG10 или вывод GPU";
                     pipe.frame(crop,rotation,w,h,ui.look,ui.amount,ui.monitor);
-                    if(ui.hist){
-                        int[] bins=pipe.readHistogram(crop,rotation,ui.look,ui.amount);
-                        if(bins!=null)ui.runOnUiThread(()->{
-                            if(ui.engine==this){ui.bins=bins;ui.guide.invalidate();}
-                        });
-                    }
                     if(!ready){
                         ready=true;
                         ui.runOnUiThread(()->{if(ui.engine==this)ui.ready();});
@@ -132,7 +129,7 @@ final class Engine {
                 }catch(Exception e){fail();}
             },worker);
             stage="Поток камеры HLG10";
-            manager.openCamera(id,new CameraDevice.StateCallback(){
+            CameraDevice.StateCallback state=new CameraDevice.StateCallback(){
                 public void onOpened(CameraDevice d){
                     if(closed){d.close();return;}
                     device=d;
@@ -141,24 +138,30 @@ final class Engine {
                             public void onConfigureFailed(CameraCaptureSession s){s.close();fail();}
                             public void onConfigured(CameraCaptureSession s){
                                 if(closed){s.close();return;}
-                                session=s;apply();if(awaitingCurve)worker.postDelayed(Engine.this::softwareFallback,1800);
+                                session=s;apply();if(awaitingCurve)ui.camera.postDelayed(Engine.this::softwareFallback,1800);
                             }
                         };
                         if(ten){
                             OutputConfiguration config=new OutputConfiguration(pipe.input);
                             config.setDynamicRangeProfile(DynamicRangeProfiles.HLG10);
                             SessionConfiguration sc=new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                                Collections.singletonList(config),worker::post,callback);
+                                Collections.singletonList(config),ui.camera::post,callback);
                             CaptureRequest.Builder params=d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
                             params.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,new Range<>(24,24));
                             sc.setSessionParameters(params.build());
                             d.createCaptureSession(sc);
-                        }else d.createCaptureSession(Collections.singletonList(pipe.input),callback,worker);
+                        }else d.createCaptureSession(Collections.singletonList(pipe.input),callback,ui.camera);
                     }catch(Exception e){fail();}
                 }
                 public void onDisconnected(CameraDevice d){d.close();fail();}
                 public void onError(CameraDevice d,int n){d.close();fail();}
-            },worker);
+            };
+            String selected=id;
+            ui.camera.post(()->{
+                if(closed)return;
+                try{manager.openCamera(selected,state,ui.camera);}
+                catch(Exception e){fail();}
+            });
             worker.postDelayed(()->{if(!ready && !closed)fail();},8000);
         }catch(Exception e){fail();}
     }
@@ -190,7 +193,7 @@ final class Engine {
                 b.set(CaptureRequest.TONEMAP_CURVE,new TonemapCurve(p,p,p));
             }
             stage="Настройки камеры";
-            session.setRepeatingRequest(b.build(),awaitingCurve?verifyCurve:null,worker);
+            session.setRepeatingRequest(b.build(),awaitingCurve?verifyCurve:null,ui.camera);
         }catch(Exception e){if(awaitingCurve)softwareFallback();else fail();}
     }
     Uri create(boolean video)throws IOException{
@@ -228,33 +231,45 @@ final class Engine {
         ui.saved(null,note);
     }
     void photo(){
-        if(closed)return;
+        if(closed){ui.saved(null,null);return;}
+        try{
+            Bitmap bitmap=pipe.photo(crop,rotation,Grade.fileLook(ui.look,ui.amount,ui.monitor),ui.amount);
+            ui.files.execute(()->savePhoto(bitmap));
+        }catch(RuntimeException e){ui.saved(null,null);}
+    }
+    private void savePhoto(Bitmap b){
         Uri u=null;boolean ok=false;
         try{
-            Bitmap b=pipe.photo(crop,rotation,Grade.fileLook(ui.look,ui.amount,ui.monitor),ui.amount);
             u=create(false);
             try(OutputStream out=resolver.openOutputStream(u)){
                 ok=b.compress(Bitmap.CompressFormat.JPEG,96,out);
-            }finally{b.recycle();}
-        }catch(Exception e){ok=false;}
+            }
+        }catch(Exception e){ok=false;}finally{b.recycle();}
         publish(u,ok,null);
     }
     void start(boolean sound){
-        if(closed||recorder!=null)return;
+        if(closed){ui.saved(null,null);return;}
+        if(recorder!=null||hardware!=null)return;
         try{
             pending=create(true);
             fd=resolver.openFileDescriptor(pending,"rw");
+            if(ten){
+                hardware=new HardwareVideo(()->worker.post(()->{if(hardware!=null)stop();}));
+                sink=hardware.prepare(fd.getFileDescriptor(),rotation,sound);
+                pipe.attach(sink);
+                pipe.originNs=hardware.start();
+                started=true;
+                ui.runOnUiThread(()->{if(ui.engine==this)ui.recording();});
+                return;
+            }
             recorder=new MediaRecorder(ui);
             if(sound)recorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            if(ten)TenBit.configure(recorder);
-            else{
-                recorder.setVideoSize(crop.w,crop.h);
-                recorder.setVideoFrameRate(fps);
-                recorder.setVideoEncodingBitRate(Math.max(6000000,crop.w*crop.h*6));
-                recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
-            }
+            recorder.setVideoSize(crop.w,crop.h);
+            recorder.setVideoFrameRate(fps);
+            recorder.setVideoEncodingBitRate(Math.max(6000000,crop.w*crop.h*6));
+            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
             if(sound){
                 recorder.setAudioEncodingBitRate(160000);
                 recorder.setAudioSamplingRate(48000);
@@ -270,32 +285,49 @@ final class Engine {
         }catch(Exception e){stop();}
     }
     void stop(){
+        if(pending==null && recorder==null && hardware==null){ui.saved(null,null);return;}
+        ui.runOnUiThread(ui::saving);
         pipe.detach();
-        boolean ok=false;
-        if(recorder!=null){
-            try{if(started){recorder.stop();ok=true;}}catch(Exception ignored){}
-            recorder.release();recorder=null;
-        }
-        if(sink!=null)sink.release();
-        sink=null;started=false;
-        String note=null;
-        if(ten){
-            note="Не удалось записать 4K Main10. Проверь режим 8 бит.";
-            if(ok && fd!=null){
-                TenBit.Result result=TenBit.inspect(fd.getFileDescriptor());
-                note=result.note();
-                videoName=videoName.replace("PENDING",result.main10?"10BIT":"CHECK");
+        HardwareVideo hw=hardware;hardware=null;
+        MediaRecorder avc=recorder;recorder=null;
+        Surface surface=sink;sink=null;
+        Uri uri=pending;pending=null;
+        ParcelFileDescriptor file=fd;fd=null;
+        boolean active=started;started=false;
+        if(hw!=null)hw.end();
+        ui.files.execute(()->{
+            boolean ok=false;
+            String note=null;
+            try{
+                if(hw!=null)ok=hw.finish();
+                if(avc!=null && active){avc.stop();ok=true;}
+            }catch(RuntimeException ignored){}
+            finally{
+                if(avc!=null)try{avc.release();}catch(RuntimeException ignored){}
+                if(surface!=null)surface.release();
             }
-        }
-        if(fd!=null)try{fd.close();}catch(Exception ignored){}
-        fd=null;publish(pending,ok,note);pending=null;
+            try{
+                if(ok && file!=null){
+                    TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps);
+                    if(ten)videoName=videoName.replace("PENDING",result.main10?"10BIT":"CHECK");
+                    note=result.note(ten);
+                    if(hw!=null && hw.interrupted())note="Запись прервана · "+note;
+                }
+            }catch(RuntimeException e){note="Файл сохранён без проверки";}
+            finally{
+                if(file!=null)try{file.close();}catch(IOException ignored){}
+            }
+            publish(uri,ok,note);
+        });
     }
     void close(){
         if(closed)return;
         closed=true;
-        if(recorder!=null)stop();
-        if(session!=null)session.close();
-        if(device!=null)device.close();
+        if(recorder!=null||hardware!=null)stop();
+        ui.camera.post(()->{
+            if(session!=null)session.close();
+            if(device!=null)device.close();
+        });
         pipe.close();
     }
 }

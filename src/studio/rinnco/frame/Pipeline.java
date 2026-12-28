@@ -19,10 +19,16 @@ final class Pipeline {
     FloatBuffer vertices=buf(), uv=buf();
     int program;
     EGLSurface sample;
-    final ByteBuffer meter=ByteBuffer.allocateDirect(128*72*4);
-    long nextMeter;
+    int rangeLoc,matrixLoc,lookLoc,amountLoc,zebraLoc,flatLoc,logLoc;
+    float[] captureUV,previewUV;
+    int previewRotation=-1;
+    boolean economy,skip;
+    long previousTexture=-1;
+    private EGLSurface current;
+    private ByteBuffer photoPixels;
     int zebra;
-    boolean flat,softwareLog,ten;
+    boolean flat,ten;
+    volatile boolean softwareLog;
     int vertexBuffer;
     // The camera supplies HLG in BT.2020. Convert to linear light before N.FRAME log.
     static final String HLG=
@@ -38,10 +44,10 @@ final class Pipeline {
         "return yuv.xxx+vec3(1.4746*yuv.z,-.164553*yuv.y-.571353*yuv.z,1.8814*yuv.y);}";
     boolean yuv;
     int fullRange;
-    long offset,lastStamp;
+    long offset,lastStamp,originNs;
     static FloatBuffer buf(){return ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();}
     static void check(boolean ok){if(!ok)throw new IllegalStateException();}
-    void bind(EGLSurface s){check(eglMakeCurrent(display,s,s,ctx));}
+    void bind(EGLSurface s){if(s!=current){check(eglMakeCurrent(display,s,s,ctx));current=s;}}
     EGLSurface window(Surface s){
         EGLSurface e=eglCreateWindowSurface(display,cfg,s,new int[]{EGL_NONE},0);
         check(e!=EGL_NO_SURFACE);
@@ -109,6 +115,14 @@ final class Pipeline {
         glBindAttribLocation(program,0,"p");glBindAttribLocation(program,1,"t");
         glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,v,0);check(v[0]!=0);
         glUseProgram(program);
+        rangeLoc=glGetUniformLocation(program,"fullRange");
+        matrixLoc=glGetUniformLocation(program,"m");
+        lookLoc=glGetUniformLocation(program,"look");
+        amountLoc=glGetUniformLocation(program,"amount");
+        zebraLoc=glGetUniformLocation(program,"zebra");
+        flatLoc=glGetUniformLocation(program,"flatMode");
+        logLoc=glGetUniformLocation(program,"softwareLog");
+
         vertices.put(new float[]{-1,-1,1,-1,-1,1,1,1}).rewind();
         glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);
         glGenBuffers(1,v,0);vertexBuffer=v[0];glBindBuffer(GL_ARRAY_BUFFER,vertexBuffer);
@@ -127,20 +141,23 @@ final class Pipeline {
         glUniform1i(glGetUniformLocation(program,"atlas"),1);
         glUniform1f(glGetUniformLocation(program,"rows"),Looks.HEIGHT);
         glActiveTexture(GL_TEXTURE0);
-        sample=eglCreatePbufferSurface(display,cfg,new int[]{EGL_WIDTH,128,EGL_HEIGHT,128,EGL_NONE},0);
+
         feed.setDefaultBufferSize(width,width*9/16);
         input=new Surface(feed);
     }
     void draw(EGLSurface dest,int w,int h,float[] coords,int look,float amount){
-        bind(dest);glViewport(0,0,w,h);
+        drawAt(dest,0,0,w,h,coords,look,amount);
+    }
+    private void drawAt(EGLSurface dest,int x,int y,int w,int h,float[] coords,int look,float amount){
+        bind(dest);glViewport(x,y,w,h);
         uv.clear();uv.put(coords).rewind();glBufferSubData(GL_ARRAY_BUFFER,32,32,uv);
-        if(yuv)glUniform1i(glGetUniformLocation(program,"fullRange"),fullRange);
-        glUniformMatrix4fv(glGetUniformLocation(program,"m"),1,false,matrix,0);
-        glUniform1i(glGetUniformLocation(program,"look"),look);
-        glUniform1f(glGetUniformLocation(program,"amount"),amount);
-        glUniform1f(glGetUniformLocation(program,"zebra"),dest==screen?zebra*.01f:0);
-        glUniform1f(glGetUniformLocation(program,"flatMode"),flat?1:0);
-        glUniform1f(glGetUniformLocation(program,"softwareLog"),softwareLog?1:0);
+        if(yuv)glUniform1i(rangeLoc,fullRange);
+        glUniformMatrix4fv(matrixLoc,1,false,matrix,0);
+        glUniform1i(lookLoc,look);
+        glUniform1f(amountLoc,amount);
+        glUniform1f(zebraLoc,dest==screen?zebra*.01f:0);
+        glUniform1f(flatLoc,flat?1:0);
+        glUniform1f(logLoc,softwareLog?1:0);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     }
     void frame(Crop crop,int rotation,int w,int h,int look,float amount,boolean monitor){
@@ -151,57 +168,60 @@ final class Pipeline {
             check(android.hardware.DataSpace.getStandard(ds)==android.hardware.DataSpace.STANDARD_BT2020);
             fullRange=android.hardware.DataSpace.getRange(ds)==android.hardware.DataSpace.RANGE_FULL?1:0;
         }
-        if(encoder!=null && feed.getTimestamp()>lastStamp){
+        long stamp=feed.getTimestamp();
+        if(stamp==previousTexture)return;
+        previousTexture=stamp;
+        if(previewRotation!=rotation){
+            previewRotation=rotation;
+            previewUV=crop.uv(rotation,false);
+            captureUV=crop.uv(0,false);
+        }
+        if(encoder!=null && stamp>lastStamp){
             // Preserve camera cadence, using the recorder clock as the origin.
-            lastStamp=feed.getTimestamp();
-            if(offset==0)offset=System.nanoTime()-lastStamp;
-            draw(encoder,crop.w,crop.h,crop.uv(0,false),Grade.fileLook(look,amount,monitor),amount);
+            lastStamp=stamp;
+            if(offset==0)offset=System.nanoTime()-lastStamp-originNs;
+            draw(encoder,crop.w,crop.h,captureUV,Grade.fileLook(look,amount,monitor),amount);
             EGLExt.eglPresentationTimeANDROID(display,encoder,lastStamp+offset);
             check(eglSwapBuffers(display,encoder));
         }
-        draw(screen,w,h,crop.uv(rotation,false),look,amount);
+        if(encoder!=null && economy && (skip=!skip))return;
+        draw(screen,w,h,previewUV,look,amount);
         check(eglSwapBuffers(display,screen));
     }
-    int[] readHistogram(Crop crop,int rotation,int look,float amount){
-        long now=System.nanoTime();
-        if(now<nextMeter || sample==EGL_NO_SURFACE)return null;
-        nextMeter=now+160000000L;
-        try{
-            draw(sample,128,72,crop.uv(rotation,false),look,amount);
-            meter.clear();
-            glReadPixels(0,0,128,72,GL_RGBA,GL_UNSIGNED_BYTE,meter);
-            return Looks.histogram(meter);
-        }finally{bind(screen);}
-    }
     Bitmap[] thumbnails(Crop crop,int rotation){
+        final int edge=112,cols=4,count=Looks.names.length;
+        final int width=cols*edge,height=edge*((count+cols-1)/cols);
+        if(sample==null)sample=eglCreatePbufferSurface(display,cfg,new int[]{EGL_WIDTH,width,EGL_HEIGHT,height,EGL_NONE},0);
         if(sample==EGL_NO_SURFACE)return null;
-        Bitmap[] result=new Bitmap[Looks.names.length];
-        ByteBuffer pixels=ByteBuffer.allocateDirect(112*112*4);
+        Bitmap[] result=new Bitmap[count];
+        ByteBuffer pixels=ByteBuffer.allocateDirect(width*height*4);
         float[] coords=crop.uv(rotation,true);
-        float ratio=(float)crop.w/crop.h;
-        for(int i=0;i<8;i+=2)coords[i]=.5f+(coords[i]-.5f)/ratio;
+        for(int i=0;i<8;i+=2)coords[i]=.5f+(coords[i]-.5f)*crop.h/crop.w;
         try{
-            for(int k=0;k<result.length;k++){
-                draw(sample,112,112,coords,k,1);
-                pixels.clear();glReadPixels(0,0,112,112,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-                result[k]=Bitmap.createBitmap(112,112,Bitmap.Config.ARGB_8888);
-                result[k].copyPixelsFromBuffer(pixels);
-            }
-            return result;
+            for(int k=0;k<count;k++)drawAt(sample,k%cols*edge,k/cols*edge,edge,edge,coords,k,1);
+            glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+            check(glGetError()==GL_NO_ERROR);
         }finally{bind(screen);}
+        Bitmap all=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+        all.copyPixelsFromBuffer(pixels);
+        for(int k=0;k<count;k++)result[k]=Bitmap.createBitmap(all,k%cols*edge,k/cols*edge,edge,edge);
+        all.recycle();
+        return result;
     }
     Bitmap photo(Crop crop,int rot,int look,float amount){
         int w=rot%180==0?crop.w:crop.h,h=rot%180==0?crop.h:crop.w;
         EGLSurface target=eglCreatePbufferSurface(display,cfg,new int[]{EGL_WIDTH,w,EGL_HEIGHT,h,EGL_NONE},0);
         try{
             draw(target,w,h,crop.uv(rot,true),look,amount);
-            ByteBuffer data=ByteBuffer.allocateDirect(w*h*4);
+            if(photoPixels==null)photoPixels=ByteBuffer.allocateDirect(w*h*4);
+            ByteBuffer data=photoPixels;data.clear();
             glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,data);check(glGetError()==GL_NO_ERROR);
             Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
             b.copyPixelsFromBuffer(data);return b;
         }finally{bind(screen);eglDestroySurface(display,target);}
     }
     void attach(Surface surface){
+        photoPixels=null;
         encoder=window(surface);
         if(ten){
             bind(encoder);
@@ -210,10 +230,11 @@ final class Pipeline {
         }
     }
     void detach(){
-        offset=lastStamp=0;
-        if(encoder!=null){eglMakeCurrent(display,screen,screen,ctx);eglDestroySurface(display,encoder);encoder=null;}
+        originNs=offset=lastStamp=0;skip=false;
+        if(encoder!=null){eglMakeCurrent(display,screen,screen,ctx);current=screen;eglDestroySurface(display,encoder);encoder=null;}
     }
     void close(){
+        photoPixels=null;
         if(input!=null)input.release();
         if(feed!=null)feed.release();
         if(display==null)return;
