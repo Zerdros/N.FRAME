@@ -71,12 +71,41 @@ final class Engine {
     CameraCharacteristics info;
     volatile boolean closed;
     boolean ready,started;
+    final Runnable openTimeout=()->{if(!ready&&!closed)fail();};
     HardwareVideo hardware;
     MediaRecorder recorder;
     ParcelFileDescriptor fd;
     Uri pending;
     String videoName;
     Surface sink;
+    private Runnable watch;
+    private volatile long lastFrameMs;
+    private String warning;
+    private boolean withAudio;
+    private int bitrate(){return ten?VideoMode.bitrate(fps):Math.max(6000000,crop.w*crop.h*6);}
+    private long available(){
+        try{return new StatFs(Environment.getExternalStorageDirectory().getPath()).getAvailableBytes();}
+        catch(RuntimeException ignored){return -1;}
+    }
+    private void monitor(){
+        lastFrameMs=SystemClock.elapsedRealtime();
+        watch=new Runnable(){
+            public void run(){
+                long bytes=available();
+                worker.post(()->{
+                    if(watch!=this||!started||closed)return;
+                    if(CaptureGuard.low(bytes,bitrate(),false))interrupt("Мало места");
+                    else if(CaptureGuard.stalled(SystemClock.elapsedRealtime(),lastFrameMs))interrupt("Камера перестала отдавать кадры");
+                    else ui.camera.postDelayed(this,1500);
+                });
+            }
+        };
+        ui.camera.postDelayed(watch,1500);
+    }
+    private void interrupt(String reason){
+        if(!started)return;
+        warning=reason;stop();
+    }
 
     Engine(CameraScreen ui,Surface out,int w,int h){
         this.ui=ui;profile=ui.profile;ten=ui.ten;this.w=w;this.h=h;worker=ui.worker;resolver=ui.getContentResolver();
@@ -87,6 +116,7 @@ final class Engine {
     void fail(){
         if(Looper.myLooper()!=worker.getLooper()){worker.post(this::fail);return;}
         if(closed)return;
+        if(started)warning="Сбой камеры";
         close();
         ui.runOnUiThread(()->{if(ui.engine==this)ui.error(stage);});
     }
@@ -132,9 +162,11 @@ final class Engine {
                     }
                     pipe.zebra=ui.zebra;pipe.economy=ui.economy;
                     stage="Кадр HLG10 или вывод GPU";
+                    long before=pipe.lastStamp;
                     pipe.frame(crop,rotation,w,h,ui.look,ui.amount,ui.monitor);
+                    if(started&&pipe.lastStamp!=before)lastFrameMs=SystemClock.elapsedRealtime();
                     if(!ready){
-                        ready=true;
+                        ready=true;worker.removeCallbacks(openTimeout);
                         ui.runOnUiThread(()->{if(ui.engine==this)ui.ready();});
                     }
                 }catch(Exception e){fail();}
@@ -173,7 +205,7 @@ final class Engine {
                 try{manager.openCamera(selected,state,ui.camera);}
                 catch(Exception e){fail();}
             });
-            worker.postDelayed(()->{if(!ready && !closed)fail();},8000);
+            worker.postDelayed(openTimeout,8000);
         }catch(Exception e){fail();}
     }
     void apply(){
@@ -238,18 +270,18 @@ final class Engine {
                 // A failed rename should not discard a completed recording.
                 v.remove("_display_name");
                 if(resolver.update(u,v,null,null)==1){ui.saved(u,note);return;}
-                ui.saved(null,note);return;
+                ui.saved(null,"Не удалось добавить файл в галерею");return;
             }
         }catch(Exception ignored){}
         if(!ok && u!=null)try{resolver.delete(u,null,null);}catch(Exception ignored){}
-        ui.saved(null,note);
+        ui.saved(null,ok?"Не удалось добавить файл в галерею":note);
     }
     void photo(){
         if(closed){ui.saved(null,null);return;}
         try{
             Bitmap bitmap=pipe.photo(crop,rotation,Grade.fileLook(ui.look,ui.amount,ui.monitor),ui.amount);
             ui.files.execute(()->savePhoto(bitmap));
-        }catch(RuntimeException e){ui.saved(null,null);}
+        }catch(RuntimeException|OutOfMemoryError e){ui.saved(null,"Недостаточно ресурсов для фото · попробуй FHD");}
     }
     private void savePhoto(Bitmap b){
         Uri u=null;boolean ok=false;
@@ -265,14 +297,18 @@ final class Engine {
         if(closed){ui.saved(null,null);return;}
         if(recorder!=null||hardware!=null)return;
         try{
+            warning=null;withAudio=sound;
+            if(CaptureGuard.low(available(),bitrate(),true)){
+                ui.saved(null,"Недостаточно места для видео");return;
+            }
             pending=create(true);
             fd=resolver.openFileDescriptor(pending,"rw");
             if(ten){
-                hardware=new HardwareVideo(()->worker.post(()->{if(hardware!=null)stop();}));
+                hardware=new HardwareVideo(()->worker.post(()->{if(hardware!=null)interrupt("Сбой кодировщика");}));
                 sink=hardware.prepare(fd.getFileDescriptor(),rotation,sound,fps);
                 pipe.attach(sink);
                 pipe.originNs=hardware.start();
-                started=true;
+                started=true;monitor();
                 ui.runOnUiThread(()->{if(ui.engine==this)ui.recording();});
                 return;
             }
@@ -282,7 +318,7 @@ final class Engine {
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setVideoSize(crop.w,crop.h);
             recorder.setVideoFrameRate(fps);
-            recorder.setVideoEncodingBitRate(Math.max(6000000,crop.w*crop.h*6));
+            recorder.setVideoEncodingBitRate(bitrate());
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
             if(sound){
                 recorder.setAudioEncodingBitRate(160000);
@@ -291,15 +327,22 @@ final class Engine {
             }
             recorder.setOrientationHint(rotation);
             recorder.setOutputFile(fd.getFileDescriptor());
-            recorder.setOnErrorListener((r,a,b)->{if(r==recorder)stop();});
+            recorder.setOnErrorListener((r,a,b)->{if(r==recorder)interrupt("Сбой AVC");});
             recorder.prepare();
             sink=recorder.getSurface();pipe.attach(sink);
-            recorder.start();started=true;
+            recorder.start();started=true;monitor();
             ui.runOnUiThread(()->{if(ui.engine==this)ui.recording();});
-        }catch(Exception e){stop();}
+        }catch(Exception e){
+            warning=ten?"Запись не запустилась · проверь FPS и звук":"Не удалось начать запись";
+            if(pending==null&&recorder==null&&hardware==null)ui.saved(null,warning);
+            else stop();
+        }
     }
     void stop(){
-        if(pending==null && recorder==null && hardware==null){ui.saved(null,null);return;}
+        if(pending==null && recorder==null && hardware==null)return;
+        if(watch!=null){ui.camera.removeCallbacks(watch);watch=null;}
+        String reason=warning;
+        boolean audioExpected=withAudio;
         ui.runOnUiThread(ui::saving);
         pipe.detach();
         HardwareVideo hw=hardware;hardware=null;
@@ -325,18 +368,21 @@ final class Engine {
                     TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps);
                     if(ten)videoName=videoName.replace("PENDING",result.main10?"10BIT":"CHECK");
                     note=result.note(ten)+" · цель "+fps;
+                    if(result.complete)note+=CaptureGuard.audioWarning(audioExpected,result.audioTrack,result.videoUs,result.audioUs);
                     if(hw!=null && hw.interrupted())note="Запись прервана · "+note;
                 }
             }catch(RuntimeException e){note="Файл сохранён без проверки";}
             finally{
                 if(file!=null)try{file.close();}catch(IOException ignored){}
             }
+            if(!ok)note=reason!=null?reason:"Видео не сохранено";
+            else if(reason!=null)note=reason+" · "+note;
             publish(uri,ok,note);
         });
     }
     void close(){
         if(closed)return;
-        closed=true;
+        closed=true;worker.removeCallbacks(openTimeout);
         if(recorder!=null||hardware!=null)stop();
         ui.camera.post(()->{
             if(session!=null)session.close();

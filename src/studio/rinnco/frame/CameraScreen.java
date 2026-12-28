@@ -324,7 +324,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         LinearLayout box=sheet("Видоискатель");
         if(lastResult!=null){
             TextView result=caption(box,"Последнее видео\n"+lastResult);
-            result.setTextSize(12);result.getLayoutParams().height=dp(70);
+            result.setTextSize(12);result.getLayoutParams().height=ViewGroup.LayoutParams.WRAP_CONTENT;
+            result.setPadding(0,dp(10),0,dp(10));
         }
         if(!busy&&!rec){
             caption(box,"Поправка ориентации камеры");
@@ -394,7 +395,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
                     if(engine==current && box.isAttachedToWindow())
                         for(int i=0;i<thumbs.length;i++)pics[i].setImageBitmap(thumbs[i]);
                 });
-            }catch(RuntimeException ignored){}
+            }catch(RuntimeException|OutOfMemoryError ignored){}
         });
         };
         previewCards.run();
@@ -451,7 +452,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             if(isDestroyed()||isFinishing())return;
             if(u!=null){last=u;thumbnail(u);if(note!=null)lastResult=note;}
             timer.removeCallbacks(tickTask);rec=busy=false;take.invalidate();timer.setText("● 00:00:00");
-            if(note!=null)Toast.makeText(this,u==null?"Запись не удалась":note,Toast.LENGTH_LONG).show();
+            if(note!=null)Toast.makeText(this,note,Toast.LENGTH_LONG).show();
             else toast(u==null?"Сохранение не удалось. Попробуй FHD, 16:9":"Сохранено в DCIM/N.FRAME");
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
         });
@@ -467,8 +468,13 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         if(previewCards!=null)previewCards.run();
     }
     void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(fps==24?"\nНажми для FHD · 8 бит":"\nНажми для 4K · 24 FPS"):"Камера недоступна\nПовторить в FHD");}
-    void shutdown(){guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
-    void restart(){shutdown();logSource="…";refresh();open();}
+    void shutdown(){view.removeCallbacks(reopen);guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
+    final Runnable reopen=this::open;
+    void restart(){
+        shutdown();logSource="…";refresh();
+        // Coalesce taps while changing camera parameters.
+        view.postDelayed(reopen,120);
+    }
     void open(){
         if(engine!=null||!resumed)return;
         message.setVisibility(View.VISIBLE);

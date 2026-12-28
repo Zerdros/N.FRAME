@@ -27,7 +27,16 @@ final class TenBit {
             return encoders(fps).isEmpty()?"Нет подходящего HEVC Main10":null;
         }catch(RuntimeException e){return "Не удалось проверить режим";}
     }
-    static List<String> encoders(int fps){
+    private static volatile List<String>[] cached;
+    @SuppressWarnings("unchecked")
+    static synchronized List<String> encoders(int fps){
+        if(cached==null)cached=new List[VideoMode.rates.length];
+        int i=Arrays.binarySearch(VideoMode.rates,fps);
+        if(i<0)return Collections.emptyList();
+        if(cached[i]==null)cached[i]=Collections.unmodifiableList(findEncoders(fps));
+        return cached[i];
+    }
+    private static List<String> findEncoders(int fps){
         List<String> names=new ArrayList<>();
         for(MediaCodecInfo codec:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
             if(!codec.isEncoder()||!codec.isHardwareAccelerated()||codec.isAlias())continue;
@@ -48,7 +57,8 @@ final class TenBit {
     }
     static final class Result {
         boolean main10;
-        boolean complete;
+        boolean complete,audioTrack;
+        long videoUs,audioUs;
         final Cadence cadence;
         Result(int fps){cadence=new Cadence(fps);}
         String note(boolean ten){
@@ -64,20 +74,26 @@ final class TenBit {
         MediaExtractor ex=new MediaExtractor();
         try{
             ex.setDataSource(fd);
+            int video=-1;
             for(int i=0;i<ex.getTrackCount();i++){
                 MediaFormat f=ex.getTrackFormat(i);
                 String mime=f.getString(MediaFormat.KEY_MIME);
-                if(mime==null||!mime.startsWith("video/"))continue;
+                if(mime==null)continue;
+                long duration=f.containsKey(MediaFormat.KEY_DURATION)?f.getLong(MediaFormat.KEY_DURATION):0;
+                if(mime.startsWith("audio/")){r.audioTrack=true;r.audioUs=duration;}
+                if(!mime.startsWith("video/")||video>=0)continue;
+                video=i;r.videoUs=duration;
                 r.main10="video/hevc".equals(mime) && f.getInteger(MediaFormat.KEY_WIDTH)==WIDTH &&
                     f.getInteger(MediaFormat.KEY_HEIGHT)==HEIGHT && Hevc.main10Uhd(f.getByteBuffer("csd-0"));
-                ex.selectTrack(i);
+            }
+            if(video>=0){
+                ex.selectTrack(video);
                 for(long pts=ex.getSampleTime();pts>=0;pts=ex.getSampleTime()){
                     r.cadence.add(pts);
                     if(!ex.advance())break;
                 }
                 r.cadence.finish();
                 r.complete=r.cadence.count>0;
-                break;
             }
         }catch(Exception ignored){}finally{ex.release();}
         return r;
