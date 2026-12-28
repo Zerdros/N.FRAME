@@ -21,7 +21,7 @@ final class Pipeline {
     EGLSurface sample;
     int rangeLoc,matrixLoc,lookLoc,amountLoc,zebraLoc,flatLoc,logLoc;
     float[] captureUV,previewUV;
-    int previewRotation=-1;
+    int previewRotation=-1,previewWidth,previewHeight;
     boolean economy,skip;
     long previousTexture=-1;
     private EGLSurface current;
@@ -184,9 +184,9 @@ final class Pipeline {
             check(android.hardware.DataSpace.getStandard(ds)==android.hardware.DataSpace.STANDARD_BT2020);
             fullRange=android.hardware.DataSpace.getRange(ds)==android.hardware.DataSpace.RANGE_FULL?1:0;
         }
-        if(previewRotation!=rotation){
-            previewRotation=rotation;
-            previewUV=crop.uv(rotation,false);
+        if(previewRotation!=rotation||previewWidth!=w||previewHeight!=h){
+            previewRotation=rotation;previewWidth=w;previewHeight=h;
+            previewUV=crop.preview(rotation,w,h);
             captureUV=crop.uv(0,false);
             uploadUV(32,previewUV);uploadUV(64,captureUV);
         }

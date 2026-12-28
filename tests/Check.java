@@ -40,6 +40,18 @@ class Check {
     assert c.w*Integer.parseInt(r[1])==c.h*Integer.parseInt(r[0]);
     assert c.w%2==0 && c.h%2==0;
     for(int rot=0;rot<360;rot+=90){
+      for(int[] screen:new int[][]{{1260,1836},{1260,2240},{1080,1920},{720,1000}}){
+        boolean horizontal=rot%180==0;
+        int w=c.previewWidth(horizontal,screen[0],screen[1],true);
+        int h=Math.min(screen[1],c.previewHeight(horizontal,w));
+        assert w==screen[0];
+        float[] uv=c.preview(rot,w,h);
+        double dx=Math.hypot((uv[2]-uv[0])*width,(uv[3]-uv[1])*width*9/16);
+        double dy=Math.hypot((uv[4]-uv[0])*width,(uv[5]-uv[1])*width*9/16);
+        assert Math.abs(w*dy/dx-h)<1.1;
+        int fit=c.previewWidth(horizontal,screen[0],screen[1],false);
+        assert fit<=screen[0] && c.previewHeight(horizontal,fit)<=screen[1]+3;
+      }
       float[] a=c.uv(rot,false),b=c.uv(rot,true);
       for(int i=0;i<8;i++){
         assert a[i]>=0 && a[i]<=1;

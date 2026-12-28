@@ -11,6 +11,22 @@ final class Crop {
         x=(float)w/width;
         y=(float)h/height;
     }
+    int previewWidth(boolean horizontal,int availableW,int availableH,boolean wide){
+        return wide?availableW:Math.min(availableW,Math.round(availableH*(horizontal?(float)w/h:(float)h/w)));
+    }
+    int previewHeight(boolean horizontal,int width){
+        return Math.round(width*(horizontal?(float)h/w:(float)w/h));
+    }
+    float[] preview(int rotation,int width,int height){
+        float[] p=uv(rotation,false);
+        boolean horizontal=rotation%180==0;
+        int natural=previewHeight(horizontal,width);
+        if(natural>height+1){
+            float scale=(float)height/natural;
+            for(int i=horizontal?1:0;i<8;i+=2)p[i]=.5f+(p[i]-.5f)*scale;
+        }
+        return p;
+    }
     // Recover the producer crop in sensor axes. Camera2 can attach a quarter
     // turn to SurfaceTexture. Our UV mapping and MP4 hint already rotate it.
     static void sensorAxes(float[] m){

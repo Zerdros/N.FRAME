@@ -40,6 +40,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     volatile int iso,shutter=48,look;
     volatile float zoom=1,focus=-1,amount=.7f;
     volatile boolean monitor=true,wb;
+    boolean fullWidth=true;
     int correction;
     int mode,width=1920,fps=24;
     boolean front,sound,resumed,live,rec,busy,land;
@@ -79,7 +80,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         if(b!=null){
-            preferTen=b.getBoolean("preferTen",true);lastResult=b.getString("lastResult");correction=b.getInt("correction");mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
+            fullWidth=b.getBoolean("fullWidth",true);preferTen=b.getBoolean("preferTen",true);lastResult=b.getString("lastResult");correction=b.getInt("correction");mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
             front=b.getBoolean("front");sound=b.getBoolean("sound");look=b.getInt("look");
             amount=b.getFloat("amount");monitor=b.getBoolean("monitor");grid=b.getInt("grid",1);
             zebra=b.getInt("zebra");economy=b.getBoolean("economy");profile=b.getInt("profile");ten=b.getBoolean("ten");
@@ -100,18 +101,18 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(0xff09090a);
         root.setOnApplyWindowInsetsListener((v,i)->{
             Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-            v.setPadding(a.left+dp(4),a.top,a.right+dp(4),a.bottom);return i;});
+            v.setPadding(a.left,a.top,a.right,a.bottom);return i;});
         setContentView(root);
         LinearLayout panel=root;
         if(land){
             root.setOrientation(0);
             panel=new LinearLayout(this);panel.setOrientation(1);
         }
-        header=row(panel,land?42:54);add(header,logo());timer=text("● 00:00:00",15,RED);add(header,timer);
+        header=row(panel,land?42:46);header.setPadding(dp(6),0,dp(4),0);add(header,logo());timer=text("● 00:00:00",15,RED);add(header,timer);
         TextView tools=text("⚙",25,WHITE);tools.setContentDescription("Сетка, зебра и предпросмотр");
         tools.setOnClickListener(v->tools());header.addView(tools,dp(46),-1);
         rule(panel,1);
-        settings=row(panel,50);
+        if(land)settings=row(panel,50);
         stage=new FrameLayout(this);
         if(land){add(root,stage);root.addView(panel,dp(320),-1);}
         else root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
@@ -141,11 +142,11 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         lenses=new LinearLayout(this);lenses.setGravity(Gravity.CENTER);
         lenses.setBackground(pill(0xb5121213,24));lenses.setPadding(dp(3),dp(3),dp(3),dp(3));
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(140),dp(46),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
-        lp.bottomMargin=dp(9);stage.addView(lenses,lp);
+        lp.bottomMargin=dp(land?9:72);stage.addView(lenses,lp);
         indicators=text("",10,WHITE);indicators.setBackground(pill(0x95000000,6));
         indicators.setOnClickListener(v->tools());
         FrameLayout.LayoutParams tag=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT);
-        tag.topMargin=dp(8);tag.rightMargin=dp(6);stage.addView(indicators,tag);
+        tag.topMargin=dp(land?8:54);tag.rightMargin=dp(6);stage.addView(indicators,tag);
         message=text("Открываю камеру…",14,WHITE);
         message.setBackgroundColor(0xee19191c);message.setPadding(dp(12),dp(15),dp(12),dp(15));
         message.setOnClickListener(v->{
@@ -155,8 +156,13 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             else{width=1920;fps=24;mode=0;correction=0;front=false;ten=false;profile=Grade.STANDARD;reset();restart();}
         });
         stage.addView(message,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
-        rule(panel,1);manual=row(panel,land?55:65);rule(panel,1);
-        controls=row(panel,land?70:88);
+        if(land){rule(panel,1);manual=row(panel,55);}
+        else{
+            settings=overlay(true,48);
+            manual=overlay(false,64);
+        }
+        rule(panel,1);
+        controls=row(panel,land?70:78);
         gallery=new ImageView(this);gallery.setScaleType(ImageView.ScaleType.CENTER_CROP);
         gallery.setImageResource(android.R.drawable.ic_menu_gallery);
         gallery.setContentDescription("Последний файл");gallery.setBackground(pill(0xff242426,10));gallery.setClipToOutline(true);
@@ -186,15 +192,34 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         refresh();
         if(!allowed(CAMERA))requestPermissions(new String[]{CAMERA},1);
     }
+    private LinearLayout overlay(boolean top,int height){
+        LinearLayout bar=new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER);
+        GradientDrawable shade=new GradientDrawable(top?GradientDrawable.Orientation.TOP_BOTTOM:
+            GradientDrawable.Orientation.BOTTOM_TOP,new int[]{0xe609090a,0xac09090a,0x7009090a});
+        bar.setBackground(shade);
+        bar.setPadding(dp(3),0,dp(3),0);
+        stage.addView(bar,new FrameLayout.LayoutParams(-1,dp(height),top?Gravity.TOP:Gravity.BOTTOM));
+        return bar;
+    }
     void reset(){zoom=1;iso=0;focus=-1;wb=false;}
     void fit(){
         Crop c=new Crop(width,mode);
         boolean swap=correction==1||correction==2;
-        float ratio=(land!=swap)?(float)c.w/c.h:(float)c.h/c.w;
-        int w=Math.min(stage.getWidth(),Math.round(stage.getHeight()*ratio)),h=Math.round(w/ratio);
+        boolean horizontal=land!=swap;
+        boolean wide=fullWidth&&!land;
+        int available=stage.getHeight()-(land||wide?0:dp(128));
+        if(available<2||stage.getWidth()<2)return;
+        int w=c.previewWidth(horizontal,stage.getWidth(),available,wide);
+        int h=Math.min(available,c.previewHeight(horizontal,w));
         if(w<2||h<2)return;
-        for(View v:new View[]{view,guide})if(v.getLayoutParams().width!=w||v.getLayoutParams().height!=h)
-            v.setLayoutParams(new FrameLayout.LayoutParams(w,h,Gravity.CENTER));
+        for(View v:new View[]{view,guide}){
+            FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)v.getLayoutParams();
+            int offset=land||wide?0:dp(16);
+            if(lp.width!=w||lp.height!=h||lp.bottomMargin!=offset){
+                lp.width=w;lp.height=h;lp.bottomMargin=offset;v.setLayoutParams(lp);
+            }
+        }
     }
     void choose(String title,String[] names,int selected,java.util.function.IntConsumer done){
         new AlertDialog.Builder(this).setTitle(title).setNegativeButton("Отмена",null).setSingleChoiceItems(names,selected,(d,n)->{
@@ -335,6 +360,14 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             result.setPadding(0,dp(10),0,dp(10));
         }
         if(!busy&&!rec){
+            if(!land){
+                caption(box,"Область предпросмотра");
+                segments(box,new String[]{"По ширине","Весь кадр"},fullWidth?0:1,n->{
+                    fullWidth=n==0;fit();
+                });
+                TextView tip=caption(box,"По ширине края сверху и снизу могут скрываться. В файл попадает весь кадр.");
+                tip.setTextColor(GREY);tip.setTextSize(12);tip.getLayoutParams().height=dp(54);
+            }
             caption(box,"Поправка ориентации камеры");
             segments(box,new String[]{"Авто","−90°","+90°","180°"},correction,n->{
                 if(!busy&&!rec&&correction!=n){correction=n;restart();}
@@ -509,7 +542,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     }
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);
-        b.putBoolean("preferTen",preferTen);b.putString("lastResult",lastResult);b.putInt("correction",correction);b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
+        b.putBoolean("fullWidth",fullWidth);b.putBoolean("preferTen",preferTen);b.putString("lastResult",lastResult);b.putInt("correction",correction);b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
         b.putFloat("amount",amount);b.putBoolean("monitor",monitor);b.putBoolean("front",front);
         b.putBoolean("sound",sound);b.putInt("grid",grid);b.putInt("zebra",zebra);b.putBoolean("economy",economy);b.putInt("profile",profile);b.putBoolean("ten",ten);b.putBoolean("wb",wb);
         b.putInt("iso",iso);b.putInt("shutter",shutter);b.putFloat("zoom",zoom);b.putFloat("focus",focus);
