@@ -1,6 +1,13 @@
 package studio.rinnco.frame;
 class Check {
  public static void main(String[] args){
+  assert VideoMode.betterRange(60,30,60,-1);
+  assert VideoMode.betterRange(60,60,60,30);
+  assert !VideoMode.betterRange(60,15,60,30);
+  assert !VideoMode.betterRange(60,30,30,-1);
+  assert !VideoMode.betterRange(60,30,120,-1);
+  assert !VideoMode.betterRange(30,15,30,-1);
+  assert VideoMode.betterRange(30,30,30,-1);
   assert VideoMode.quadrant(0,49)==0;
   assert VideoMode.quadrant(0,270)==270;
   assert VideoMode.quadrant(270,359)==0;

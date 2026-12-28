@@ -10,12 +10,19 @@ import static android.hardware.camera2.CameraCharacteristics.*;
 import static android.media.MediaCodecInfo.CodecProfileLevel.*;
 
 final class TenBit {
+    static Range<Integer> target(CameraCharacteristics info,int fps){
+        Range<Integer>[] choices=info.get(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        Range<Integer> best=null;
+        if(choices!=null)for(Range<Integer> r:choices){
+            if(VideoMode.betterRange(fps,r.getLower(),r.getUpper(),best==null?-1:best.getLower()))best=r;
+        }
+        return best;
+    }
     static String problem(CameraCharacteristics info,int fps,int width,Crop crop){
         try{
             DynamicRangeProfiles profiles=info.get(REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
             if(profiles==null||!profiles.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10))return "Нет HLG10";
-            Range<Integer>[] targets=info.get(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-            if(targets==null||!Arrays.asList(targets).contains(new Range<>(fps,fps)))return "Нет фиксированной частоты Camera2";
+            if(target(info,fps)==null)return fps==60?"Camera2 не предлагает диапазон до 60 FPS":"Нет фиксированной частоты Camera2";
             android.hardware.camera2.params.StreamConfigurationMap map=info.get(SCALER_STREAM_CONFIGURATION_MAP);
             if(map!=null){
                 android.util.Size size=new android.util.Size(width,width*9/16);

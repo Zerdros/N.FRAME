@@ -1,0 +1,322 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 50359c8..8c090db 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -1 +1 @@
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame" android:versionCode="11" android:versionName="0.11">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame.lab" android:versionCode="11" android:versionName="0.11-lab">
+@@ -7,2 +7,2 @@
+-    <application android:label="N.FRAME" android:icon="@drawable/lens" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+-        <activity android:name=".CameraScreen" android:screenOrientation="portrait" android:exported="true">
++    <application android:label="N.FRAME LAB" android:icon="@drawable/lens" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
++        <activity android:name="studio.rinnco.frame.CameraScreen" android:screenOrientation="portrait" android:exported="true">
+diff --git a/src/studio/rinnco/frame/Cadence.java b/src/studio/rinnco/frame/Cadence.java
+index 6680e7b..5efa23f 100644
+--- a/src/studio/rinnco/frame/Cadence.java
++++ b/src/studio/rinnco/frame/Cadence.java
+@@ -9 +9 @@ final class Cadence {
+-    long first=-1,last=-1,longest,count,gaps,repeated,backwards;
++    long first=-1,last=-1,longest,count,gaps,missing,repeated,backwards;
+@@ -26 +26 @@ final class Cadence {
+-            if(d*target>1500000L)gaps++;
++            if(d*target>1500000L){gaps++;missing+=Math.round(d*target/1e6)-1;}
+diff --git a/src/studio/rinnco/frame/CameraScreen.java b/src/studio/rinnco/frame/CameraScreen.java
+index 22a08a9..f5d3925 100644
+--- a/src/studio/rinnco/frame/CameraScreen.java
++++ b/src/studio/rinnco/frame/CameraScreen.java
+@@ -110 +110 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-        header=row(panel,land?42:54);add(header,logo());timer=text("● 00:00:00",15,RED);add(header,timer);
++        header=row(panel,land?42:54);labKey=text(Diagnostics.exists()?"TXT":"TEST",16,RED);labKey.setBackground(pill(0xff242426,24));labKey.setOnClickListener(v->lab());add(header,labKey);timer=text("● 00:00:00",15,RED);add(header,timer);
+@@ -178,0 +179 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++            if(testing){abortLab("manual");return;}
+@@ -325,0 +327,85 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++    private boolean testing,aborted;
++    private int completed;
++    private TextView labKey;
++    private void lab(){
++        if(testing){abortLab("manual");return;}
++        if(busy||rec)return;
++        if(!allowed(CAMERA)){toast("Разреши доступ к камере");return;}
++        AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("N.FRAME LAB · 4K Main10");
++        if(Diagnostics.exists()){
++            b.setMessage("Оба этапа в одном TXT. Отправка вручную. Отчёт в памяти до закрытия процесса.")
++                .setPositiveButton("Сохранить TXT",(d,i)->{
++                    Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
++                        .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"N.FRAME-4K-report.txt");
++                    try{startActivityForResult(save,71);}catch(ActivityNotFoundException e){toast("Выбор файла недоступен");}
++                }).setNeutralButton("Новый тест",(d,i)->new AlertDialog.Builder(this)
++                    .setMessage("Удалить предыдущий отчёт из памяти?")
++                    .setPositiveButton("Удалить",(a,j)->{Diagnostics.clear();labKey.setText("TEST");lab();})
++                    .setNegativeButton("Отмена",null).show());
++        }else{
++            b.setMessage("Два ролика по 60 секунд · 30 и 60 FPS. N-Log, LUT Tokyo ’98 в файле, без звука. Видео сохраняется в галерее, потребуется около 1 ГБ. В TXT попадут модель, CPU приложения, память, состояние нагрева, температура батареи и интервалы кадров. Без видео и личных идентификаторов. STOP завершает тест.")
++                .setPositiveButton("Начать",(d,i)->{
++                    Diagnostics.begin(this);completed=0;testing=true;aborted=false;labKey.setText("STOP");
++                    runStage(30);
++                });
++        }
++        b.setNegativeButton("Закрыть",null).show();
++    }
++    private void runStage(int target){
++        busy=true;front=false;sound=false;reset();mode=0;width=3840;correction=0;
++        ten=true;profile=Grade.LOG;fps=target;look=1;amount=1;monitor=false;economy=false;zebra=0;
++        Diagnostics.event("prepare 3840x2160 N-Log Main10 fps="+fps+" LUT=Tokyo98 baked=100% audio=off eco=off");
++        restart();
++    }
++    private boolean hot(){
++        return getSystemService(PowerManager.class).getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_SEVERE;
++    }
++    private final Runnable timedStop=()->{
++        if(testing&&rec&&!busy&&engine!=null){busy=true;worker.post(engine::stop);}
++    };
++    private void abortLab(String why){
++        if(!testing||aborted)return;
++        aborted=true;Diagnostics.event("abort="+why);
++        if(rec)timedStop.run();
++        else if(!live){shutdown();finishLab();if(resumed)open();}
++    }
++    private void finishLab(){
++        timer.removeCallbacks(timedStop);
++        testing=false;busy=false;Diagnostics.stop(Diagnostics.active,aborted?"aborted":completed==2?"two_clips_saved":"partial");
++        labKey.setText("TXT");
++        if(resumed&&!isFinishing())lab();
++    }
++    private void advance(String result){
++        timer.removeCallbacks(timedStop);
++        if(result.startsWith("saved=true"))completed++;
++        Diagnostics.event("result fps="+fps+" "+result);
++        if(result.contains("места"))aborted=true;
++        if(!aborted&&resumed&&fps==30&&!hot())runStage(60);
++        else{
++            if(hot()){aborted=true;Diagnostics.event("thermal_stop");}
++            finishLab();
++        }
++    }
++    @Override protected void onActivityResult(int request,int result,Intent data){
++        super.onActivityResult(request,result,data);
++        if(request!=71||result!=RESULT_OK||data==null||data.getData()==null)return;
++        String report=Diagnostics.report();
++        if(report==null){toast("Отчёт уже недоступен");return;}
++        Uri uri=data.getData();
++        if(!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))return;
++        files.execute(()->{
++            try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
++                out.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++            }catch(Exception e){runOnUiThread(()->toast("Не удалось записать TXT. Выбери другую папку"));return;}
++            runOnUiThread(()->{
++                if(isDestroyed()||isFinishing())return;
++                new AlertDialog.Builder(this).setTitle("Отчёт сохранён").setMessage("Прикрепи TXT к сообщению в этом чате или отправь через меню Android.")
++                    .setNegativeButton("Готово",null).setPositiveButton("Поделиться",(d,i)->{
++                        Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM,uri)
++                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
++                        send.setClipData(ClipData.newRawUri("N.FRAME",uri));
++                        try{startActivity(Intent.createChooser(send,"Отправить TXT"));}catch(RuntimeException e){toast("Прикрепи сохранённый TXT вручную");}
++                    }).show();
++            });
++        });
++    }
+@@ -326,0 +413 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++        if(testing)return;
+@@ -442 +529,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-    void recording(){rec=true;busy=false;start=SystemClock.elapsedRealtime();take.invalidate();tick();}
++    void recording(){
++        if(testing){
++            Diagnostics.event("recording fps="+fps);
++            timer.postDelayed(timedStop,aborted?1:60000);
++        }
++        rec=true;busy=false;start=SystemClock.elapsedRealtime();take.invalidate();tick();}
+@@ -444,0 +537 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++        if(testing&&hot())abortLab("thermal");
+@@ -458,0 +552 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++            if(testing){advance("saved="+(u!=null)+" "+note);return;}
+@@ -471,0 +566,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++        if(testing){
++            if(aborted||hot()){aborted=true;Diagnostics.event("aborted before start or thermal limit");finishLab();return;}
++            lock();Engine current=engine;worker.post(()->current.start(false));return;
++        }
+@@ -474 +572,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(fps==24?"\nНажми для FHD · 8 бит":"\nНажми для 24 FPS"):"Камера недоступна\nПовторить в FHD");}
++    void error(String stage){live=false;
++        if(testing){
++            Diagnostics.event("camera_error="+stage);
++            if(!rec && (engine==null||!engine.wasRecording)){advance("unavailable "+stage);return;}
++        }message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(fps==24?"\nНажми для FHD · 8 бит":"\nНажми для 24 FPS"):"Камера недоступна\nПовторить в FHD");}
+@@ -497 +599,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-    @Override protected void onPause(){orientation.disable();resumed=false;shutdown();super.onPause();}
++    @Override protected void onPause(){orientation.disable();resumed=false;
++        if(testing){aborted=true;Diagnostics.event("background");timer.removeCallbacks(timedStop);
++            testing=false;Diagnostics.stop(Diagnostics.active,"background");labKey.setText("TXT");busy=false;}
++        shutdown();super.onPause();}
+diff --git a/src/studio/rinnco/frame/Diagnostics.java b/src/studio/rinnco/frame/Diagnostics.java
+new file mode 100644
+index 0000000..ad184e5
+--- /dev/null
++++ b/src/studio/rinnco/frame/Diagnostics.java
+@@ -0,0 +1,61 @@
++package studio.rinnco.frame;
++
++import android.content.*;
++import android.os.*;
++import java.util.concurrent.*;
++
++// One opt-in foreground session, held in memory across camera and orientation changes.
++final class Diagnostics {
++    static volatile Diagnostics active;
++    private static Diagnostics last;
++    private final long start=SystemClock.elapsedRealtime();
++    private final SessionLog log=new SessionLog(0,android.os.Process.getElapsedCpuTime());
++    private final Context app;
++    private final ScheduledExecutorService sampler=Executors.newSingleThreadScheduledExecutor();
++    volatile int frames,submitted;
++    private Diagnostics(Context app){
++        this.app=app;
++        log.add(0,"N.FRAME LAB 0.11 / "+Build.MANUFACTURER+" "+Build.MODEL+" API="+Build.VERSION.SDK_INT+
++            " SoC="+Build.SOC_MODEL+" cores="+Runtime.getRuntime().availableProcessors());
++        log.add(0,"CPU is app process time (100% = one core). thermal=Android status 0..6. Battery temperature is not CPU temperature.");
++    }
++    static synchronized void begin(Context c){
++        if(last!=null)return;
++        Diagnostics d=new Diagnostics(c.getApplicationContext());
++        last=active=d;
++        d.sampler.scheduleAtFixedRate(d::sample,0,1,TimeUnit.SECONDS);
++        d.sampler.schedule(()->stop(d,"limit"),15,TimeUnit.MINUTES);
++    }
++    private long ms(){return SystemClock.elapsedRealtime()-start;}
++    private void sample(){
++        try{
++            PowerManager power=app.getSystemService(PowerManager.class);
++            Intent b=app.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
++            String battery="";
++            if(b!=null){
++                if(b.hasExtra(BatteryManager.EXTRA_TEMPERATURE))
++                    battery+=" battery_C="+b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,0)/10.0;
++                battery+=" charge="+b.getIntExtra(BatteryManager.EXTRA_LEVEL,-1)+"/"+b.getIntExtra(BatteryManager.EXTRA_SCALE,-1)
++                    +" plugged="+b.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1);
++            }
++            Runtime r=Runtime.getRuntime();
++            String metrics="thermal="+power.getCurrentThermalStatus()+" power_save="+power.isPowerSaveMode()
++                +" java_KiB="+(r.totalMemory()-r.freeMemory())/1024+" native_KiB="+Debug.getNativeHeapAllocatedSize()/1024+battery;
++            synchronized(Diagnostics.class){
++                if(active==this)log.sample(ms(),android.os.Process.getElapsedCpuTime(),frames,submitted,metrics);
++            }
++        }catch(RuntimeException e){event("sample_error="+e.getClass().getSimpleName());}
++    }
++    static synchronized void event(String s){
++        if(active!=null)active.log.add(active.ms(),s);
++    }
++    static synchronized void stop(Diagnostics d,String why){
++        if(d==null||active!=d)return;
++        d.log.add(d.ms(),"end="+why+" frames="+d.frames+" submitted="+d.submitted);
++        active=null;
++        d.sampler.shutdownNow();
++    }
++    static synchronized boolean exists(){return last!=null;}
++    static synchronized void clear(){stop(active,"delete");last=null;}
++    static synchronized String report(){return last==null?null:last.log.report();}
++}
+diff --git a/src/studio/rinnco/frame/Engine.java b/src/studio/rinnco/frame/Engine.java
+index e3fed2b..ee12fff 100644
+--- a/src/studio/rinnco/frame/Engine.java
++++ b/src/studio/rinnco/frame/Engine.java
+@@ -74,0 +75 @@ final class Engine {
++    volatile boolean wasRecording;
+@@ -147 +148,8 @@ final class Engine {
+-                problems=checks;
++                try{
++                    StreamConfigurationMap map=info.get(SCALER_STREAM_CONFIGURATION_MAP);
++                    android.util.Size size=new android.util.Size(width,width*9/16);
++                    Diagnostics.event("AE="+Arrays.toString(info.get(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))+
++                        " requested="+requested+" min_frame_ns="+map.getOutputMinFrameDuration(SurfaceTexture.class,size)+
++                        " hevc60="+TenBit.encoders(60,crop));
++                }catch(RuntimeException ignored){Diagnostics.event("stream_info_unavailable");}
++                problems=checks;Diagnostics.event("capability_24_30_60 null=eligible "+Arrays.toString(checks));
+@@ -315 +323 @@ final class Engine {
+-                started=true;monitor();
++                started=true;wasRecording=true;monitor();
+@@ -337 +345 @@ final class Engine {
+-            recorder.start();started=true;monitor();
++            recorder.start();started=true;wasRecording=true;monitor();
+@@ -346,0 +355 @@ final class Engine {
++        Diagnostics.event("stop");
+@@ -373,0 +383,5 @@ final class Engine {
++                    Cadence c=result.cadence;
++                    Diagnostics.event("target_met="+(result.complete&&result.main10&&c.count>=fps*5&&!c.warn())+" duration_us="+result.videoUs);
++                    Diagnostics.event("inspect target="+fps+" complete="+result.complete+" main10="+result.main10+
++                        " frames="+c.count+" average="+c.average()+" gaps="+c.gaps+" estimated_shortfall_vs_target="+c.missing+
++                        " max_interval_us="+c.longest+" duplicate_pts="+c.repeated+" reversed="+c.backwards);
+diff --git a/src/studio/rinnco/frame/HardwareVideo.java b/src/studio/rinnco/frame/HardwareVideo.java
+index 75a8046..ffc267d 100644
+--- a/src/studio/rinnco/frame/HardwareVideo.java
++++ b/src/studio/rinnco/frame/HardwareVideo.java
+@@ -63 +63 @@ final class HardwareVideo {
+-                video=candidate;
++                video=candidate;Diagnostics.event("encoder="+name);
+diff --git a/src/studio/rinnco/frame/Pipeline.java b/src/studio/rinnco/frame/Pipeline.java
+index 8df2ce2..2094f56 100644
+--- a/src/studio/rinnco/frame/Pipeline.java
++++ b/src/studio/rinnco/frame/Pipeline.java
+@@ -178,0 +179 @@ final class Pipeline {
++        Diagnostics diag=Diagnostics.active;if(diag!=null)diag.frames++;
+@@ -199,0 +201 @@ final class Pipeline {
++            if(diag!=null)diag.submitted++;
+diff --git a/src/studio/rinnco/frame/SessionLog.java b/src/studio/rinnco/frame/SessionLog.java
+new file mode 100644
+index 0000000..981e3ed
+--- /dev/null
++++ b/src/studio/rinnco/frame/SessionLog.java
+@@ -0,0 +1,25 @@
++package studio.rinnco.frame;
++
++import java.util.Locale;
++
++final class SessionLog {
++    private final StringBuilder rows=new StringBuilder();
++    private long time,cpu;
++    private int frames,submitted;
++    SessionLog(long time,long cpu){
++        this.time=time;
++        this.cpu=cpu;
++    }
++    void add(long ms,String line){
++        if(rows.length()<240000)rows.append(ms).append(" ms  ").append(line).append('\n');
++        else if(rows.length()<240020)rows.append("REPORT TRUNCATED AT SIZE LIMIT\n");
++    }
++    void sample(long ms,long elapsedCpu,int total,int encoded,String metrics){
++        long dt=ms-time;
++        if(dt<500)return;
++        add(ms,String.format(Locale.ROOT,"cpu_pct_1core=%.1f input_fps=%.2f submitted_fps=%.2f interval_ms=%d ",
++            100.0*(elapsedCpu-cpu)/dt,1000.0*(total-frames)/dt,1000.0*(encoded-submitted)/dt,dt)+metrics);
++        time=ms;cpu=elapsedCpu;frames=total;submitted=encoded;
++    }
++    String report(){return rows.toString();}
++}
+diff --git a/tests/CadenceCheck.java b/tests/CadenceCheck.java
+index bc88161..e9caad0 100644
+--- a/tests/CadenceCheck.java
++++ b/tests/CadenceCheck.java
+@@ -14 +14 @@ public class CadenceCheck {
+-            assert late.warn() && late.gaps==1 && late.count==total-1;
++            assert late.warn() && late.gaps==1 && late.missing==1 && late.count==total-1;
+diff --git a/tests/SessionCheck.java b/tests/SessionCheck.java
+new file mode 100644
+index 0000000..277ccfe
+--- /dev/null
++++ b/tests/SessionCheck.java
+@@ -0,0 +1,17 @@
++package studio.rinnco.frame;
++
++public class SessionCheck {
++    public static void main(String[] args){
++        SessionLog s=new SessionLog(0,200);
++        s.sample(6,211,0,0,"ignore");
++        s.sample(2000,3200,48,36,"thermal=1");
++        s.sample(2000,3200,48,36,"ignore");
++        s.sample(4000,4200,96,84,"thermal=2");
++        assert s.report().contains("cpu_pct_1core=150.0 input_fps=24.00 submitted_fps=18.00");
++        assert s.report().contains("cpu_pct_1core=50.0 input_fps=24.00 submitted_fps=24.00");
++        assert !s.report().contains("ignore");
++        for(int i=0;i<100000;i++)s.add(i,"event");
++        assert s.report().length()<241000 && s.report().contains("TRUNCATED");
++        System.out.println("Session report OK");
++    }
++}

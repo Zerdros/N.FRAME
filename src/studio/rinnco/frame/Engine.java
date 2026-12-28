@@ -21,6 +21,8 @@ final class Engine {
     final ContentResolver resolver;
     final boolean front,ten,landscape;
     volatile String[] problems;
+    volatile Range<Integer> requested;
+    volatile Range<Integer> sixty;
     final Crop crop;
     final int width,fps,displayAngle,profile,correction;
     volatile String stage="Камера";
@@ -140,6 +142,8 @@ final class Engine {
                     checks[i]=TenBit.problem(info,rate,width,crop);
                     if(rate==fps)selected=i;
                 }
+                requested=TenBit.target(info,fps);
+                sixty=TenBit.target(info,60);
                 problems=checks;
                 stage=selected<0?"Частота":fps+" FPS · "+checks[selected];
                 if(profile!=Grade.LOG||selected<0||checks[selected]!=null){
@@ -190,7 +194,7 @@ final class Engine {
                             SessionConfiguration sc=new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                                 Collections.singletonList(config),ui.camera::post,callback);
                             CaptureRequest.Builder params=d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-                            params.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,new Range<>(fps,fps));
+                            params.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,requested);
                             sc.setSessionParameters(params.build());
                             d.createCaptureSession(sc);
                         }else d.createCaptureSession(Collections.singletonList(pipe.input),callback,ui.camera);
@@ -218,9 +222,8 @@ final class Engine {
                 b.set(CaptureRequest.SCALER_ROTATE_AND_CROP,m);
             Range<Float> zoom=info.get(CONTROL_ZOOM_RATIO_RANGE);
             if(zoom!=null)b.set(CaptureRequest.CONTROL_ZOOM_RATIO,zoom.clamp(ui.zoom));
-            Range<Integer> fixed=new Range<>(fps,fps);
-            if(Arrays.asList(info.get(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)).contains(fixed))
-                b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,fixed);
+            Range<Integer> range=ten?requested:TenBit.target(info,fps);
+            if(range!=null)b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
             if(Boolean.TRUE.equals(info.get(CONTROL_AWB_LOCK_AVAILABLE)))b.set(CaptureRequest.CONTROL_AWB_LOCK,ui.wb);
             Float near=info.get(LENS_INFO_MINIMUM_FOCUS_DISTANCE);
             if(ui.focus>=0 && near!=null && near>0){

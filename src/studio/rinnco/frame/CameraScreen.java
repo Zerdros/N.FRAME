@@ -204,6 +204,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     void fpsMenu(){
         String[] errors=ten&&engine!=null?engine.problems:null;
         String[] labels=ten?new String[]{"24 FPS","30 FPS","60 FPS"}:new String[]{"24 FPS","30 FPS"};
+        if(ten&&engine!=null&&engine.sixty!=null&&engine.sixty.getLower()<60)
+            labels[2]=engine.sixty.getLower()+"–60 FPS · переменная";
         if(errors!=null)for(int i=0;i<labels.length;i++)
             if(errors[i]!=null)labels[i]+=" · недоступно";
         choose(ten?(width==3840?"4K":"FHD")+" · N-Log 10 бит":"Частота кадров",labels,fps==24?0:fps==30?1:2,n->{
@@ -221,7 +223,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     void refresh(){
         settings.removeAllViews();manual.removeAllViews();lenses.removeAllViews();
         key(settings,(width==1920?"FHD":"4K")+" ▾",WHITE,()->choose("Разрешение",new String[]{"FHD · 1920 × 1080","4K · 3840 × 2160"},width==1920?0:1,n->format(n==0?1920:3840,fps,mode)));
-        key(settings,fps+" FPS ▾",WHITE,this::fpsMenu).setTextSize(11);
+        key(settings,(ten&&fps==60&&engine!=null&&engine.sixty!=null&&engine.sixty.getLower()<60?"≤60":""+fps)+" FPS ▾",WHITE,this::fpsMenu).setTextSize(11);
         key(settings,Crop.names[mode],RED,()->choose("Формат кадра",Crop.names,mode,n->format(width,fps,n)));
         key(settings,sound?"ЗВУК +":"БЕЗ ЗВ.",sound?WHITE:GREY,()->{
             if(!sound&&!allowed(RECORD_AUDIO))requestPermissions(new String[]{RECORD_AUDIO},2);

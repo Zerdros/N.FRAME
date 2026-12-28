@@ -2,6 +2,11 @@ package studio.rinnco.frame;
 
 final class VideoMode {
     static final int[] rates={24,30,60};
+    // A fixed AE range wins. For 60 only, accept the tightest advertised
+    // range ending at 60. A lower actual recording rate is reported separately.
+    static boolean betterRange(int target,int lower,int upper,int best){
+        return upper==target && lower>best && lower<=upper && (lower==upper||target==60);
+    }
     static int bitrate(int fps){return fps==60?80000000:fps==30?50000000:40000000;}
     static boolean fastEnough(long ns,int fps){
         return ns==0 || ns*fps<=1002000000L;
