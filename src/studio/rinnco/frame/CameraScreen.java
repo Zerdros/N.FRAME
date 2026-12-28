@@ -17,7 +17,10 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     static final String[] looks=Looks.names;
     static final String[] grids={"Выкл.","3×3","4×4","Фи"};
     static final int[] levels={0,70,80,90,95,100};
-    volatile boolean hist=true,flat;
+    volatile boolean hist=true;
+    volatile int profile;
+    Runnable previewCards,showOutput;
+    String logSource="…";
     volatile int zebra;
     int grid=1;
     int[] bins;
@@ -28,7 +31,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     Engine engine;
     volatile int iso,shutter=48,look;
     volatile float zoom=1,focus=-1,amount=.7f;
-    volatile boolean monitor,wb;
+    volatile boolean monitor=true,wb;
     int mode,width=1920,fps=24;
     boolean front,sound,resumed,live,rec,busy,land;
     Uri last;
@@ -69,7 +72,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
             front=b.getBoolean("front");sound=b.getBoolean("sound");look=b.getInt("look");
             amount=b.getFloat("amount");monitor=b.getBoolean("monitor");grid=b.getInt("grid",1);
-            zebra=b.getInt("zebra");hist=b.getBoolean("hist",true);flat=b.getBoolean("flat");
+            zebra=b.getInt("zebra");hist=b.getBoolean("hist",true);profile=b.getInt("profile");
             iso=b.getInt("iso");shutter=b.getInt("shutter");wb=b.getBoolean("wb");
             focus=b.getFloat("focus");zoom=b.getFloat("zoom");
             if(b.getString("last")!=null)last=Uri.parse(b.getString("last"));
@@ -145,7 +148,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         message.setOnClickListener(v->{
             if(rec||busy)return;
             if(!allowed(CAMERA))startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
-            else{width=1920;fps=24;front=false;reset();restart();}
+            else{width=1920;fps=24;front=false;profile=Grade.STANDARD;reset();restart();}
         });
         stage.addView(message,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
         rule(panel,1);manual=row(panel,land?55:65);rule(panel,1);
@@ -203,8 +206,10 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             if(!sound&&!allowed(RECORD_AUDIO))requestPermissions(new String[]{RECORD_AUDIO},2);
             else{sound=!sound;refresh();}
         });
-        key(settings,flat?"FLAT":"STD",WHITE,this::color);
-        String marks=(look==0?"":looks[look]+(monitor?" · VIEW":""))+(zebra>0?"  Z"+zebra+"%":"");
+        key(settings,profile==Grade.LOG?"N-LOG":profile==Grade.FLAT?"FLAT":"STD",profile==Grade.LOG?RED:WHITE,this::color);
+        String marks=(profile==Grade.LOG?"N-Log "+logSource+"  ":"")+
+            (look==0||amount==0?"":looks[look]+(monitor?" · VIEW":" · REC"))+(zebra>0?"  Z"+zebra+"%":"");
+        if(showOutput!=null)showOutput.run();
         indicators.setText(" "+marks+" ");indicators.setVisibility(marks.isEmpty()?View.GONE:View.VISIBLE);
         for(float z:front?new float[]{1,2}:new float[]{.6f,1,3}){
             TextView t=key(lenses,(z==.6f?"0.6":""+(int)z)+"×",zoom==z?0xff111111:WHITE,()->{zoom=z;update();});
@@ -307,7 +312,10 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     }
     void color(){
         LinearLayout box=sheet("Цвет");
-        segments(box,new String[]{"Standard","Flat"},flat?1:0,i->{flat=i==1;refresh();});
+        segments(box,Grade.names,profile,i->{
+            if(profile==i)return;
+            profile=i;logSource="…";restart();
+        });
         TextView name=caption(box,"LUT   /   "+looks[look]);
         HorizontalScrollView scroll=new HorizontalScrollView(this);
         LinearLayout cards=new LinearLayout(this);scroll.addView(cards);box.addView(scroll,-1,dp(108));
@@ -330,16 +338,20 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         }
         highlight.run();
         scroll.post(()->scroll.scrollTo(Math.max(0,look*dp(91)-dp(100)),0));
-        Engine current=engine;
-        if(live && current!=null)worker.post(()->{
+        previewCards=()->{
+          Engine current=engine;
+          if(live && current!=null)worker.post(()->{
             if(current.closed)return;
             try{
                 Bitmap[] thumbs=current.pipe.thumbnails(current.crop,current.rotation);
                 if(thumbs!=null)runOnUiThread(()->{
-                    for(int i=0;i<thumbs.length;i++)pics[i].setImageBitmap(thumbs[i]);
+                    if(engine==current && box.isAttachedToWindow())
+                        for(int i=0;i<thumbs.length;i++)pics[i].setImageBitmap(thumbs[i]);
                 });
             }catch(RuntimeException ignored){}
         });
+        };
+        previewCards.run();
         LinearLayout strength=row(box,38);
         TextView label=text("Сила LUT",15,WHITE);label.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);add(strength,label);
         TextView value=text(Math.round(amount*100)+"%",15,WHITE);strength.addView(value,dp(64),-1);
@@ -347,15 +359,26 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         slider.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));
         slider.setThumbTintList(android.content.res.ColorStateList.valueOf(WHITE));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onProgressChanged(SeekBar s,int n,boolean user){amount=n/100f;value.setText(n+"%");}
+            public void onProgressChanged(SeekBar s,int n,boolean user){amount=n/100f;value.setText(n+"%");if(showOutput!=null)showOutput.run();}
             public void onStartTrackingTouch(SeekBar s){}
-            public void onStopTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){refresh();}
         });box.addView(slider,-1,dp(42));
         rule(box,1);
-        Switch preview=new Switch(this);preview.setText("Только предпросмотр LUT");preview.setChecked(monitor);
-        preview.setTrackTintList(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_checked},{}},new int[]{RED,0xff48484a}));
-        preview.setThumbTintList(android.content.res.ColorStateList.valueOf(WHITE));
-        preview.setOnCheckedChangeListener((v,on)->{monitor=on;refresh();});box.addView(preview,-1,dp(54));
+        segments(box,new String[]{"Только просмотр","Записать с LUT"},monitor?0:1,i->{monitor=i==0;refresh();});
+        TextView output=text("",12,WHITE);output.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        box.addView(output,-1,dp(54));
+        showOutput=()->{
+            int effect=Grade.fileLook(look,amount,monitor);
+            String base=Grade.names[profile]+(profile==Grade.LOG?" · "+logSource:"");
+            String suffix=effect==0?" без LUT":" + "+looks[effect]+" "+Math.round(amount*100)+"%";
+            output.setText("В файл: "+base+suffix+"\n"+(profile==Grade.LOG?
+                "N-Log · экспериментальный · 8 бит":"SDR · 8 бит"));
+        };
+        showOutput.run();
+        box.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            public void onViewAttachedToWindow(View v){}
+            public void onViewDetachedFromWindow(View v){previewCards=null;showOutput=null;}
+        });
     }
     void play(){
         try{
@@ -382,10 +405,18 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         });
     }
     boolean allowed(String permission){return checkSelfPermission(permission)==0;}
-    void ready(){live=true;message.setVisibility(View.GONE);}
+    void ready(){
+        live=true;message.setVisibility(View.GONE);
+        if(profile==Grade.LOG){
+            logSource=engine.confirmed?"CAM":"SDR";
+            if(!engine.confirmed)toast("N-Log SDR · программная кривая поверх SDR");
+        }
+        refresh();
+        if(previewCards!=null)previewCards.run();
+    }
     void error(){live=false;message.setVisibility(View.VISIBLE);message.setText("Камера недоступна\nПовторить в FHD");}
     void shutdown(){bins=null;guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
-    void restart(){shutdown();refresh();open();}
+    void restart(){shutdown();logSource="…";refresh();open();}
     void open(){
         if(engine!=null||!resumed)return;
         message.setVisibility(View.VISIBLE);
@@ -412,7 +443,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         super.onSaveInstanceState(b);
         b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
         b.putFloat("amount",amount);b.putBoolean("monitor",monitor);b.putBoolean("front",front);
-        b.putBoolean("sound",sound);b.putInt("grid",grid);b.putInt("zebra",zebra);b.putBoolean("hist",hist);b.putBoolean("flat",flat);b.putBoolean("wb",wb);
+        b.putBoolean("sound",sound);b.putInt("grid",grid);b.putInt("zebra",zebra);b.putBoolean("hist",hist);b.putInt("profile",profile);b.putBoolean("wb",wb);
         b.putInt("iso",iso);b.putInt("shutter",shutter);b.putFloat("zoom",zoom);b.putFloat("focus",focus);
         if(last!=null)b.putString("last",last.toString());
     }

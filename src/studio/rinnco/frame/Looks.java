@@ -32,7 +32,7 @@ final class Looks {
             case 5:
             case 9:
                 // Keep deep shadows neutral and make the tint stronger in brighter areas.
-                float t=soft((l-.06f)/.58f);
+                float t=soft((l-.105f)/.535f);
                 s=0;
                 cr=t*l*(k==5?-.72f:.97f); cg=t*l*(k==5?.56f:-.55f);
                 cb=t*l*(k==5?-.59f:-.83f); break;

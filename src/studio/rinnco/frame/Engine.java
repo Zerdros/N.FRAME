@@ -4,6 +4,7 @@ import android.content.*;
 import android.graphics.*;
 import android.hardware.camera2.*;
 import android.media.MediaRecorder;
+import android.hardware.camera2.params.TonemapCurve;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
@@ -20,7 +21,47 @@ final class Engine {
     final ContentResolver resolver;
     final boolean front;
     final Crop crop;
-    final int width,fps,displayAngle;
+    final int width,fps,displayAngle,profile;
+    boolean awaitingCurve,confirmed;
+    int drain;
+    void softwareFallback(){
+        if(closed||!awaitingCurve)return;
+        awaitingCurve=false;
+        pipe.softwareLog=true;
+        drain=5;
+        apply();
+    }
+    boolean supportsCurve(){
+        int[] modes=info.get(TONEMAP_AVAILABLE_TONE_MAP_MODES);
+        Integer points=info.get(TONEMAP_MAX_CURVE_POINTS);
+        if(modes!=null && points!=null && points>=16)
+            for(int m:modes)if(m==CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)return true;
+        return false;
+    }
+    boolean curveMatches(TotalCaptureResult result){
+        if(!Objects.equals(result.get(CaptureResult.TONEMAP_MODE),CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE))return false;
+        TonemapCurve curve=result.get(CaptureResult.TONEMAP_CURVE);
+        if(curve==null)return false;
+        for(int c=0;c<3;c++){
+            float[] pairs=new float[2*curve.getPointCount(c)];
+            curve.copyColorCurve(c,pairs,0);
+            if(!Grade.matches(pairs))return false;
+        }
+        return true;
+    }
+    final CameraCaptureSession.CaptureCallback verifyCurve=new CameraCaptureSession.CaptureCallback(){
+        @Override public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest req,TotalCaptureResult result){
+            if(closed||!awaitingCurve)return;
+            try{
+                if(curveMatches(result)){
+                    confirmed=true;awaitingCurve=false;drain=1;
+                }else softwareFallback();
+            }catch(RuntimeException e){softwareFallback();}
+        }
+        @Override public void onCaptureFailed(CameraCaptureSession s,CaptureRequest req,CaptureFailure failure){
+            softwareFallback();
+        }
+    };
     volatile int w,h;
     int rotation;
     CameraDevice device;
@@ -33,7 +74,7 @@ final class Engine {
     Surface sink;
 
     Engine(CameraScreen ui,Surface out,int w,int h){
-        this.ui=ui;this.w=w;this.h=h;worker=ui.worker;resolver=ui.getContentResolver();
+        this.ui=ui;profile=ui.profile;this.w=w;this.h=h;worker=ui.worker;resolver=ui.getContentResolver();
         width=ui.width;crop=new Crop(width,ui.mode);front=ui.front;fps=ui.fps;
         displayAngle=ui.getDisplay().getRotation()*90;
         worker.post(()->open(out));
@@ -56,10 +97,18 @@ final class Engine {
             if(id==null){fail();return;}
             rotation=(info.get(SENSOR_ORIENTATION)+(front?displayAngle:-displayAngle)+360)%360;
             pipe.open(out,width);
+            pipe.flat=profile==Grade.FLAT;
+            awaitingCurve=profile==Grade.LOG && supportsCurve();
+            pipe.softwareLog=profile==Grade.LOG && !awaitingCurve;
             pipe.feed.setOnFrameAvailableListener(t->{
                 if(closed)return;
                 try{
-                    pipe.flat=ui.flat;
+                    if(awaitingCurve||drain>0){
+                        pipe.bind(pipe.screen);
+                        pipe.feed.updateTexImage();
+                        if(!awaitingCurve)drain--;
+                        return;
+                    }
                     pipe.zebra=ui.zebra;
                     pipe.frame(crop,rotation,w,h,ui.look,ui.amount,ui.monitor);
                     if(ui.hist){
@@ -83,7 +132,7 @@ final class Engine {
                             public void onConfigureFailed(CameraCaptureSession s){s.close();fail();}
                             public void onConfigured(CameraCaptureSession s){
                                 if(closed){s.close();return;}
-                                session=s;apply();
+                                session=s;apply();if(awaitingCurve)worker.postDelayed(Engine.this::softwareFallback,1800);
                             }
                         },worker);
                     }catch(Exception e){fail();}
@@ -116,13 +165,21 @@ final class Engine {
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,1000000000L/ui.shutter);
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION,1000000000L/fps);
             }
-            session.setRepeatingRequest(b.build(),null,worker);
-        }catch(Exception e){fail();}
+            if(awaitingCurve||confirmed){
+                float[] p=Grade.points(info.get(TONEMAP_MAX_CURVE_POINTS));
+                b.set(CaptureRequest.TONEMAP_MODE,CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
+                b.set(CaptureRequest.TONEMAP_CURVE,new TonemapCurve(p,p,p));
+            }
+            session.setRepeatingRequest(b.build(),awaitingCurve?verifyCurve:null,worker);
+        }catch(Exception e){if(awaitingCurve)softwareFallback();else fail();}
     }
     Uri create(boolean video)throws IOException{
         ContentValues v=new ContentValues();
         v.put("relative_path","DCIM/N.FRAME");
-        v.put("_display_name","NF_"+System.currentTimeMillis()+(video?".mp4":".jpg"));
+        int effect=Grade.fileLook(ui.look,ui.amount,ui.monitor);
+        String tag=profile==Grade.LOG?(confirmed?"NLOG_CAM":"NLOG_SDR"):Grade.names[profile];
+        if(effect>0)tag+="_LUT"+effect+"_"+Math.round(ui.amount*100);
+        v.put("_display_name","NF_"+tag+"_"+System.currentTimeMillis()+(video?".mp4":".jpg"));
         v.put("mime_type",video?"video/mp4":"image/jpeg");
         v.put("is_pending",1);
         Uri u=resolver.insert(video?MediaStore.Video.Media.EXTERNAL_CONTENT_URI:MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);
@@ -143,7 +200,7 @@ final class Engine {
         if(closed)return;
         Uri u=null;boolean ok=false;
         try{
-            Bitmap b=pipe.photo(crop,rotation,ui.monitor?0:ui.look,ui.amount);
+            Bitmap b=pipe.photo(crop,rotation,Grade.fileLook(ui.look,ui.amount,ui.monitor),ui.amount);
             u=create(false);
             try(OutputStream out=resolver.openOutputStream(u)){
                 ok=b.compress(Bitmap.CompressFormat.JPEG,96,out);

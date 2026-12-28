@@ -22,7 +22,7 @@ final class Pipeline {
     final ByteBuffer meter=ByteBuffer.allocateDirect(128*72*4);
     long nextMeter;
     int zebra;
-    boolean flat;
+    boolean flat,softwareLog;
     long offset,lastStamp;
     static FloatBuffer buf(){return ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();}
     static void check(boolean ok){if(!ok)throw new IllegalStateException();}
@@ -53,8 +53,11 @@ final class Pipeline {
         shader(GL_VERTEX_SHADER,"attribute vec2 p,t; uniform mat4 m; varying highp vec2 u; void main(){gl_Position=vec4(p,0.,1.);u=(m*vec4(t,0.,1.)).xy;}");
         shader(GL_FRAGMENT_SHADER,"#extension GL_OES_EGL_image_external : require\n"+
           "precision highp float; varying highp vec2 u; uniform samplerExternalOES tex; uniform sampler2D atlas;"+
-          "uniform int look; uniform float amount, zebra, flatMode, rows;"+
+          "uniform int look; uniform float amount, zebra, flatMode, softwareLog, rows;"+
           "void main(){vec3 c=texture2D(tex,u).rgb;vec3 weights=vec3(.2126,.7152,.0722);"+
+          "if(softwareLog>.5){vec3 v=clamp(c,0.,1.);"+
+          "vec3 lin=mix(v/4.5,pow((v+.099)/1.099,vec3(1./.45)),step(vec3(.081),v));"+
+          "c=.08+.82*log2(1.+15.*lin)/4.;}"+
           "if(flatMode>0.5)c=mix(vec3(dot(c,weights)),c,.78)*.84+.08;"+
           "if(look>0){vec3 p=clamp(c,0.,1.)*32.;float slice=floor(p.b);"+
           "vec2 xy=vec2(p.r+slice*33.+.5,p.g+float(look)*33.+.5)/vec2(1089.,rows);"+
@@ -91,6 +94,7 @@ final class Pipeline {
         glUniform1f(glGetUniformLocation(program,"amount"),amount);
         glUniform1f(glGetUniformLocation(program,"zebra"),dest==screen?zebra*.01f:0);
         glUniform1f(glGetUniformLocation(program,"flatMode"),flat?1:0);
+        glUniform1f(glGetUniformLocation(program,"softwareLog"),softwareLog?1:0);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     }
     void frame(Crop crop,int rotation,int w,int h,int look,float amount,boolean monitor){
@@ -99,7 +103,7 @@ final class Pipeline {
             // Preserve camera cadence, using the recorder clock as the origin.
             lastStamp=feed.getTimestamp();
             if(offset==0)offset=System.nanoTime()-lastStamp;
-            draw(encoder,crop.w,crop.h,crop.uv(0,false),monitor?0:look,amount);
+            draw(encoder,crop.w,crop.h,crop.uv(0,false),Grade.fileLook(look,amount,monitor),amount);
             EGLExt.eglPresentationTimeANDROID(display,encoder,lastStamp+offset);
             check(eglSwapBuffers(display,encoder));
         }
