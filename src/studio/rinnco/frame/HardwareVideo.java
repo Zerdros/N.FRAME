@@ -61,6 +61,7 @@ final class HardwareVideo {
                 candidate.configure(f,null,null,CONFIGURE_FLAG_ENCODE);
                 surface=candidate.createInputSurface();
                 video=candidate;
+                if(Diagnostics.active!=null)Diagnostics.event("encoder="+name);
                 break;
             }catch(IOException|RuntimeException e){release(candidate);}
         }
@@ -154,6 +155,7 @@ final class HardwareVideo {
             }
             failed=true;
         }catch(RuntimeException e){
+            if(Diagnostics.active!=null)Diagnostics.event((isVideo?"HEVC":"AAC")+" error="+e.getClass().getSimpleName());
             failed=true;
             if(deadline==Long.MAX_VALUE)error.run();
         }

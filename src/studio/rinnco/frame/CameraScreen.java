@@ -43,7 +43,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     SurfaceView view;
     FrameLayout stage;
     LinearLayout root,settings,manual,lenses,controls,header;
-    TextView timer,message;
+    TextView timer,message,gear;
     View guide,take;
     long start;
     int dp(int d){return Math.round(d*getResources().getDisplayMetrics().density);}
@@ -98,7 +98,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             panel=new LinearLayout(this);panel.setOrientation(1);
         }
         header=row(panel,land?42:54);add(header,logo());timer=text("● 00:00:00",15,RED);add(header,timer);
-        TextView tools=text("⚙",25,WHITE);tools.setContentDescription("Сетка, зебра и предпросмотр");
+        TextView tools=gear=text("⚙",25,Diagnostics.active==null?WHITE:RED);tools.setContentDescription("Сетка, зебра, предпросмотр и диагностика");
         tools.setOnClickListener(v->tools());header.addView(tools,dp(46),-1);
         rule(panel,1);
         settings=row(panel,42);
@@ -293,6 +293,63 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         TextView t=text(s,14,WHITE);t.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         parent.addView(t,-1,dp(40));return t;
     }
+    TextView diagKey;
+    final Runnable diagRefresh=this::diagState;
+    void diagState(){
+        gear.removeCallbacks(diagRefresh);
+        boolean active=Diagnostics.active!=null;
+        diagKey.setText(active?"● Диагностика · остановить":Diagnostics.exists()?"Диагностика · отчёт готов":"Временная диагностика");
+        diagKey.setTextColor(active?RED:WHITE);
+        gear.setTextColor(active?RED:WHITE);
+        if(active)gear.postDelayed(diagRefresh,2000);
+    }
+    void diagnostics(){
+        if(rec||busy){toast("Сначала заверши съёмку и сохранение");return;}
+        AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("Диагностика N.FRAME");
+        if(!Diagnostics.exists()){
+            b.setMessage("На 15 минут или до сворачивания. В отчёт попадут модель, Android, процессор, нагрузка приложения, память, батарея, нагрев, параметры камеры, FPS и ошибки. Без фото, звука, геолокации и личных идентификаторов. Отправка только вручную.")
+                .setPositiveButton("Начать",(d,i)->{
+                    Diagnostics.begin(this);
+                    if(engine!=null)engine.describe("begin");
+                    diagState();
+                    toast("Сбор включён · закрой настройки и начни съёмку");
+                });
+        }else{
+            b.setMessage("Отчёт хранится в памяти до удаления или завершения процесса. Сохрани TXT и прикрепи его в чат. Сохранённая копия останется в выбранной папке.")
+                .setPositiveButton(Diagnostics.active==null?"Сохранить TXT":"Завершить и сохранить",(d,i)->{
+                    Diagnostics.stop(Diagnostics.active,"export");diagState();
+                    Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"N.FRAME-report.txt");
+                    try{startActivityForResult(save,71);}catch(ActivityNotFoundException e){toast("Выбор файла недоступен");}
+                })
+                .setNeutralButton("Удалить",(d,i)->new AlertDialog.Builder(this).setMessage("Удалить отчёт из памяти приложения?")
+                    .setPositiveButton("Удалить",(a,j)->{Diagnostics.clear();diagState();}).setNegativeButton("Отмена",null).show());
+        }
+        b.setNegativeButton("Назад",null).show();
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=71||result!=RESULT_OK||data==null||data.getData()==null)return;
+        String report=Diagnostics.report();
+        if(report==null){toast("Отчёт уже недоступен");return;}
+        Uri uri=data.getData();
+        if(!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))return;
+        files.execute(()->{
+            try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                out.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }catch(Exception e){runOnUiThread(()->toast("Не удалось записать TXT. Выбери другую папку"));return;}
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                new AlertDialog.Builder(this).setTitle("Отчёт сохранён").setMessage("Прикрепи TXT к сообщению в этом чате или отправь через меню Android.")
+                    .setNegativeButton("Готово",null).setPositiveButton("Поделиться",(d,i)->{
+                        Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM,uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        send.setClipData(ClipData.newRawUri("N.FRAME",uri));
+                        try{startActivity(Intent.createChooser(send,"Отправить TXT"));}catch(RuntimeException e){toast("Прикрепи сохранённый TXT вручную");}
+                    }).show();
+            });
+        });
+    }
     void tools(){
         LinearLayout box=sheet("Видоискатель");
         caption(box,"Сетка");
@@ -303,6 +360,11 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         segments(box,new String[]{"—","70","80","90","95","100"},Arrays.binarySearch(levels,zebra),
             i->{zebra=levels[i];refresh();});
         TextView hint=caption(box,"Разметка в файл не попадает");hint.setTextColor(GREY);hint.setTextSize(12);
+        rule(box,1);
+        if(diagKey!=null)gear.removeCallbacks(diagRefresh);
+        diagKey=caption(box,"");
+        diagKey.setOnClickListener(v->diagnostics());
+        diagState();
     }
     void color(){
         LinearLayout box=sheet("Цвет");
@@ -444,9 +506,14 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         open();if(engine!=null){engine.w=w;engine.h=h;}
     }
     public void surfaceDestroyed(SurfaceHolder holder){shutdown();}
-    @Override protected void onResume(){super.onResume();resumed=true;open();}
+    @Override protected void onResume(){super.onResume();resumed=true;gear.setTextColor(Diagnostics.active==null?WHITE:RED);if(diagKey!=null)diagState();open();}
     @Override protected void onPause(){resumed=false;shutdown();super.onPause();}
+    @Override protected void onStop(){
+        super.onStop();
+        if(!isChangingConfigurations())Diagnostics.stop(Diagnostics.active,"background");
+    }
     @Override protected void onDestroy(){timer.removeCallbacks(tickTask);
+        if(diagKey!=null)gear.removeCallbacks(diagRefresh);
         worker.post(()->{files.shutdown();camera.postDelayed(controlsThread::quitSafely,1500);thread.quitSafely();});super.onDestroy();}
     @Override public void onRequestPermissionsResult(int n,String[] p,int[] g){
         super.onRequestPermissionsResult(n,p,g);

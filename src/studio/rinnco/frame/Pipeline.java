@@ -171,6 +171,8 @@ final class Pipeline {
         long stamp=feed.getTimestamp();
         if(stamp==previousTexture)return;
         previousTexture=stamp;
+        Diagnostics diag=Diagnostics.active;
+        if(diag!=null)diag.frames++;
         if(previewRotation!=rotation){
             previewRotation=rotation;
             previewUV=crop.uv(rotation,false);
@@ -183,6 +185,7 @@ final class Pipeline {
             draw(encoder,crop.w,crop.h,captureUV,Grade.fileLook(look,amount,monitor),amount);
             EGLExt.eglPresentationTimeANDROID(display,encoder,lastStamp+offset);
             check(eglSwapBuffers(display,encoder));
+            if(diag!=null)diag.submitted++;
         }
         if(encoder!=null && economy && (skip=!skip))return;
         draw(screen,w,h,previewUV,look,amount);
