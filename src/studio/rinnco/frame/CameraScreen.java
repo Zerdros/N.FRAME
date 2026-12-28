@@ -41,6 +41,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     int mode,width=1920,fps=24;
     boolean front,sound,resumed,live,rec,busy,land;
     Uri last;
+    String lastResult;
     SurfaceView view;
     FrameLayout stage;
     LinearLayout root,settings,manual,lenses,controls,header;
@@ -58,7 +59,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         t.setTextSize(size);t.setTypeface(Typeface.MONOSPACE);return t;
     }
     TextView key(LinearLayout l,String s,int color,Runnable r){
-        TextView t=text(s,12,color);t.setOnClickListener(v->{if(!busy&&!rec)r.run();});add(l,t);return t;
+        TextView t=text(s,12,color);t.setOnClickListener(v->{if(!busy&&!rec)r.run();else toast(rec?"Сначала останови запись":"Дождись сохранения");});add(l,t);return t;
     }
     View logo(){
         return new View(this){
@@ -75,7 +76,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         if(b!=null){
-            correction=b.getInt("correction");mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
+            lastResult=b.getString("lastResult");correction=b.getInt("correction");mode=b.getInt("mode");width=b.getInt("width");fps=b.getInt("fps");
             front=b.getBoolean("front");sound=b.getBoolean("sound");look=b.getInt("look");
             amount=b.getFloat("amount");monitor=b.getBoolean("monitor");grid=b.getInt("grid",1);
             zebra=b.getInt("zebra");economy=b.getBoolean("economy");profile=b.getInt("profile");ten=b.getBoolean("ten");
@@ -102,7 +103,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         TextView tools=text("⚙",25,WHITE);tools.setContentDescription("Сетка, зебра и предпросмотр");
         tools.setOnClickListener(v->tools());header.addView(tools,dp(46),-1);
         rule(panel,1);
-        settings=row(panel,42);
+        settings=row(panel,50);
         stage=new FrameLayout(this);
         if(land){add(root,stage);root.addView(panel,dp(320),-1);}
         else root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
@@ -142,6 +143,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         message.setOnClickListener(v->{
             if(rec||busy)return;
             if(!allowed(CAMERA))startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
+            else if(ten&&fps!=24){fps=24;restart();}
             else{width=1920;fps=24;front=false;ten=false;profile=Grade.STANDARD;reset();restart();}
         });
         stage.addView(message,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
@@ -172,37 +174,53 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             else worker.post(()->current.start(sound&&allowed(RECORD_AUDIO)));
         });
         key(controls,"ЦВЕТ",WHITE,this::color);
-        key(controls,"⟳",WHITE,()->{front=!front;reset();restart();}).setTextSize(31);
+        key(controls,"⟳",WHITE,()->{front=!front;correction=0;reset();restart();}).setTextSize(31);
         refresh();
         if(!allowed(CAMERA))requestPermissions(new String[]{CAMERA},1);
     }
     void reset(){zoom=1;iso=0;focus=-1;wb=false;}
     void fit(){
         Crop c=new Crop(width,mode);
-        float ratio=land?(float)c.w/c.h:(float)c.h/c.w;
+        boolean swap=correction==1||correction==2;
+        float ratio=(land!=swap)?(float)c.w/c.h:(float)c.h/c.w;
         int w=Math.min(stage.getWidth(),Math.round(stage.getHeight()*ratio)),h=Math.round(w/ratio);
         if(w<2||h<2)return;
         for(View v:new View[]{view,guide})if(v.getLayoutParams().width!=w||v.getLayoutParams().height!=h)
             v.setLayoutParams(new FrameLayout.LayoutParams(w,h,Gravity.CENTER));
     }
     void choose(String title,String[] names,int selected,java.util.function.IntConsumer done){
-        new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names,selected,(d,n)->{
+        new AlertDialog.Builder(this).setTitle(title).setNegativeButton("Отмена",null).setSingleChoiceItems(names,selected,(d,n)->{
             d.dismiss();done.accept(n);
         }).show();
     }
+    void fpsMenu(){
+        String[] errors=ten&&engine!=null?engine.problems:null;
+        String[] labels=ten?new String[]{"24 FPS","30 FPS","60 FPS"}:new String[]{"24 FPS","30 FPS"};
+        if(errors!=null)for(int i=0;i<labels.length;i++)
+            if(errors[i]!=null)labels[i]+=" · недоступно";
+        choose(ten?"4K · N-Log 10 бит":"Частота кадров",labels,fps==24?0:fps==30?1:2,n->{
+            if(errors!=null&&errors[n]!=null){toast(errors[n]);return;}
+            format(width,VideoMode.rates[n],mode);
+        });
+    }
     void format(int nextWidth,int nextFps,int nextMode){
-        if(width==nextWidth&&fps==nextFps&&mode==nextMode)return;
-        Runnable change=()->{ten=false;width=nextWidth;fps=nextFps;mode=nextMode;restart();};
-        if(!ten){change.run();return;}
+        if(width==nextWidth&&fps==nextFps&&mode==nextMode&&live)return;
+        boolean keep=ten&&nextWidth==3840&&nextMode==0;
+        Runnable change=()->{
+            ten=keep;width=nextWidth;fps=keep?nextFps:Math.min(30,nextFps);mode=nextMode;
+            if(shutter<fps)shutter=fps;
+            restart();
+        };
+        if(!ten||keep){change.run();return;}
         new AlertDialog.Builder(this).setTitle("Перейти на 8 бит?")
-            .setMessage("10 бит доступны в 4K · 24 FPS · 16:9. Для выбранного формата N-Log продолжит работать в 8 бит.")
+            .setMessage("10 бит доступны в 4K · 16:9. Для выбранного формата N-Log продолжит работать в 8 бит · "+Math.min(30,nextFps)+" FPS.")
             .setNegativeButton("Отмена",null).setPositiveButton("Перейти",(d,i)->change.run()).show();
     }
-    void update(){refresh();if(engine!=null)camera.post(engine::apply);}
+    void update(){shutter=Math.max(fps,shutter);refresh();if(engine!=null)camera.post(engine::apply);}
     void refresh(){
         settings.removeAllViews();manual.removeAllViews();lenses.removeAllViews();
-        key(settings,width==1920?"FHD":"4K",WHITE,()->choose("Разрешение",new String[]{"FHD · 1920 × 1080","4K · 3840 × 2160"},width==1920?0:1,n->format(n==0?1920:3840,fps,mode)));
-        key(settings,fps+" FPS",WHITE,()->choose("Частота кадров",new String[]{"24 FPS","30 FPS"},fps==24?0:1,n->format(width,n==0?24:30,mode)));
+        key(settings,(width==1920?"FHD":"4K")+" ▾",WHITE,()->choose("Разрешение",new String[]{"FHD · 1920 × 1080","4K · 3840 × 2160"},width==1920?0:1,n->format(n==0?1920:3840,fps,mode)));
+        key(settings,fps+" FPS ▾",WHITE,this::fpsMenu).setTextSize(11);
         key(settings,Crop.names[mode],RED,()->choose("Формат кадра",Crop.names,mode,n->format(width,fps,n)));
         key(settings,sound?"ЗВУК +":"БЕЗ ЗВ.",sound?WHITE:GREY,()->{
             if(!sound&&!allowed(RECORD_AUDIO))requestPermissions(new String[]{RECORD_AUDIO},2);
@@ -227,7 +245,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         key(manual,"SHUTTER\n"+(iso==0?"AUTO":"1/"+shutter),WHITE,()->{
             int[] a={0,48,60,96,120,250,500,1000};
             choose("Выдержка",new String[]{"Авто","1/48","1/60","1/96","1/120","1/250","1/500","1/1000"},-1,n->{
-                if(n==0)iso=0;else{if(iso==0)iso=100;shutter=a[n];}update();
+                if(n==0)iso=0;else{if(iso==0)iso=100;shutter=Math.max(fps,a[n]);}update();
             });
         });
         key(manual,"WB\n"+(wb?"LOCK":"AUTO"),WHITE,()->{wb=!wb;update();});
@@ -304,6 +322,10 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     }
     void tools(){
         LinearLayout box=sheet("Видоискатель");
+        if(lastResult!=null){
+            TextView result=caption(box,"Последнее видео\n"+lastResult);
+            result.setTextSize(12);result.getLayoutParams().height=dp(70);
+        }
         if(!busy&&!rec){
             caption(box,"Поправка ориентации камеры");
             segments(box,new String[]{"Авто","−90°","+90°","180°"},correction,n->{
@@ -326,18 +348,20 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         Runnable depthUI=()->{
             depth.removeAllViews();
             if(profile!=Grade.LOG)return;
-            segments(depth,new String[]{"8 бит","10 бит · 4K 24"},ten?1:0,i->{
+            segments(depth,new String[]{"8 бит","10 бит · 4K"},ten?1:0,i->{
                 if(ten==(i==1))return;
                 ten=i==1;
-                if(ten){width=3840;fps=24;mode=0;}
+                if(ten){width=3840;mode=0;}else fps=Math.min(fps,30);
                 restart();
             });
         };
         segments(box,Grade.names,profile,i->{
             if(profile==i)return;
-            profile=i;ten=false;logSource="…";depthUI.run();restart();
+            profile=i;ten=false;fps=Math.min(fps,30);logSource="…";depthUI.run();restart();
         });
         box.addView(depth,-1,-2);depthUI.run();
+        TextView rates=caption(box,"Выбрать FPS  ▾");
+        rates.setOnClickListener(v->fpsMenu());
         TextView name=caption(box,"LUT   /   "+looks[look]);
         HorizontalScrollView scroll=new HorizontalScrollView(this);
         LinearLayout cards=new LinearLayout(this);scroll.addView(cards);box.addView(scroll,-1,dp(108));
@@ -393,7 +417,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             int effect=Grade.fileLook(look,amount,monitor);
             String base=Grade.names[profile]+(ten?" · 10 бит":profile==Grade.LOG?" · "+logSource:"");
             String suffix=effect==0?" без LUT":" + "+looks[effect]+" "+Math.round(amount*100)+"%";
-            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · 3840×2160 · 24 fps · 16:9":profile==Grade.LOG?
+            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · 3840×2160 · "+fps+" fps · 16:9":profile==Grade.LOG?
                 "N-Log · экспериментальный · 8 бит":"SDR · 8 бит"));
         };
         showOutput.run();
@@ -425,7 +449,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     void saved(Uri u,String note){
         runOnUiThread(()->{
             if(isDestroyed()||isFinishing())return;
-            if(u!=null){last=u;thumbnail(u);}
+            if(u!=null){last=u;thumbnail(u);if(note!=null)lastResult=note;}
             timer.removeCallbacks(tickTask);rec=busy=false;take.invalidate();timer.setText("● 00:00:00");
             if(note!=null)Toast.makeText(this,u==null?"Запись не удалась":note,Toast.LENGTH_LONG).show();
             else toast(u==null?"Сохранение не удалось. Попробуй FHD, 16:9":"Сохранено в DCIM/N.FRAME");
@@ -442,7 +466,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         refresh();
         if(previewCards!=null)previewCards.run();
     }
-    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+"\nНажми для FHD · 8 бит":"Камера недоступна\nПовторить в FHD");}
+    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(fps==24?"\nНажми для FHD · 8 бит":"\nНажми для 4K · 24 FPS"):"Камера недоступна\nПовторить в FHD");}
     void shutdown(){guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
     void restart(){shutdown();logSource="…";refresh();open();}
     void open(){
@@ -470,7 +494,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     }
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);
-        b.putInt("correction",correction);b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
+        b.putString("lastResult",lastResult);b.putInt("correction",correction);b.putInt("mode",mode);b.putInt("width",width);b.putInt("fps",fps);b.putInt("look",look);
         b.putFloat("amount",amount);b.putBoolean("monitor",monitor);b.putBoolean("front",front);
         b.putBoolean("sound",sound);b.putInt("grid",grid);b.putInt("zebra",zebra);b.putBoolean("economy",economy);b.putInt("profile",profile);b.putBoolean("ten",ten);b.putBoolean("wb",wb);
         b.putInt("iso",iso);b.putInt("shutter",shutter);b.putFloat("zoom",zoom);b.putFloat("focus",focus);

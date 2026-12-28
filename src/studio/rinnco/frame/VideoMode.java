@@ -1,0 +1,16 @@
+package studio.rinnco.frame;
+
+final class VideoMode {
+    static final int[] rates={24,30,60};
+    static int bitrate(int fps){return fps==60?80000000:fps==30?50000000:40000000;}
+    static boolean fastEnough(long ns,int fps){
+        return ns==0 || ns*fps<=1002000000L;
+    }
+    static int orientation(int sensor,int display,boolean front,boolean landscape,int correction){
+        int angle=(sensor+(front?display:-display)+360)%360;
+        // A sideways sensor frame needs opposite aspect in a portrait window.
+        if((angle%180==0)!=landscape)angle=(angle+(front?270:90))%360;
+        int offset=correction==1?270:correction==2?90:correction==3?180:0;
+        return (angle+offset)%360;
+    }
+}

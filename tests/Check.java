@@ -1,6 +1,17 @@
 package studio.rinnco.frame;
 class Check {
  public static void main(String[] args){
+  assert VideoMode.fastEnough(16666667,60);
+  assert !VideoMode.fastEnough(33333333,60);
+  assert VideoMode.fastEnough(33333333,30);
+  assert VideoMode.orientation(90,0,false,false,0)==90;
+  assert VideoMode.orientation(90,90,false,true,0)==0;
+  for(boolean land:new boolean[]{true,false})for(int display=0;display<360;display+=90)
+    for(int sensor=0;sensor<360;sensor+=90)for(int correction=0;correction<4;correction++)
+      for(boolean front:new boolean[]{true,false}){
+        int rot=VideoMode.orientation(sensor,display,front,land,correction);
+        assert (rot%180==0)==(land!=(correction==1||correction==2));
+      }
   float[] base={.8f,0,0,0,0,-.9f,0,0,0,0,1,0,.1f,.95f,0,1};
   for(int n=0;n<3;n++){
     float[] m=base.clone();if(n>0)Crop.adjust(m,n);Crop.sensorAxes(m);

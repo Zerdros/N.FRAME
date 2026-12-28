@@ -26,7 +26,6 @@ final class Pipeline {
     long previousTexture=-1;
     private EGLSurface current;
     private ByteBuffer photoPixels;
-    int correction;
     int zebra;
     boolean flat,ten;
     volatile boolean softwareLog;
@@ -162,8 +161,8 @@ final class Pipeline {
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     }
     void frame(Crop crop,int rotation,int w,int h,int look,float amount,boolean monitor){
-        bind(screen);feed.updateTexImage();feed.getTransformMatrix(matrix);if(correction==0)Crop.sensorAxes(matrix);
-        else Crop.adjust(matrix,correction);
+        bind(screen);feed.updateTexImage();feed.getTransformMatrix(matrix);
+        Crop.sensorAxes(matrix);
         if(ten){
             int ds=feed.getDataSpace();
             check(android.hardware.DataSpace.getTransfer(ds)==android.hardware.DataSpace.TRANSFER_HLG);

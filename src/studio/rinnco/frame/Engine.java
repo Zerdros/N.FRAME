@@ -19,7 +19,8 @@ final class Engine {
     final Handler worker;
     final Pipeline pipe=new Pipeline();
     final ContentResolver resolver;
-    final boolean front,ten;
+    final boolean front,ten,landscape;
+    volatile String[] problems;
     final Crop crop;
     final int width,fps,displayAngle,profile,correction;
     volatile String stage="Камера";
@@ -79,7 +80,7 @@ final class Engine {
 
     Engine(CameraScreen ui,Surface out,int w,int h){
         this.ui=ui;profile=ui.profile;ten=ui.ten;this.w=w;this.h=h;worker=ui.worker;resolver=ui.getContentResolver();
-        width=ui.width;crop=new Crop(width,ui.mode);front=ui.front;fps=ui.fps;
+        width=ui.width;crop=new Crop(width,ui.mode);landscape=ui.land;front=ui.front;fps=ui.fps;
         correction=ui.correction;displayAngle=ui.getDisplay().getRotation()*90;
         worker.post(()->open(out));
     }
@@ -100,13 +101,23 @@ final class Engine {
                 }
             }
             if(id==null){fail();return;}
-            rotation=(info.get(SENSOR_ORIENTATION)+(front?displayAngle:-displayAngle)+360)%360;
-            stage="HLG10, 24 fps или HEVC Main10";
-            if(ten && (profile!=Grade.LOG||fps!=24||crop.w!=3840||crop.h!=2160||!TenBit.supported(info))){
-                fail();return;
+            rotation=VideoMode.orientation(info.get(SENSOR_ORIENTATION),displayAngle,front,landscape,correction);
+            if(ten){
+                String[] checks=new String[VideoMode.rates.length];
+                int selected=-1;
+                for(int i=0;i<checks.length;i++){
+                    int rate=VideoMode.rates[i];
+                    checks[i]=TenBit.problem(info,rate);
+                    if(rate==fps)selected=i;
+                }
+                problems=checks;
+                stage=selected<0?"Частота":fps+" FPS · "+checks[selected];
+                if(profile!=Grade.LOG||crop.w!=3840||crop.h!=2160||selected<0||checks[selected]!=null){
+                    fail();return;
+                }
             }
             stage="10-битный OpenGL";
-            pipe.open(out,width,ten);pipe.correction=correction;
+            pipe.open(out,width,ten);
             pipe.flat=profile==Grade.FLAT;
             awaitingCurve=!ten && profile==Grade.LOG && supportsCurve();
             pipe.softwareLog=!ten && profile==Grade.LOG && !awaitingCurve;
@@ -147,7 +158,7 @@ final class Engine {
                             SessionConfiguration sc=new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                                 Collections.singletonList(config),ui.camera::post,callback);
                             CaptureRequest.Builder params=d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-                            params.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,new Range<>(24,24));
+                            params.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,new Range<>(fps,fps));
                             sc.setSessionParameters(params.build());
                             d.createCaptureSession(sc);
                         }else d.createCaptureSession(Collections.singletonList(pipe.input),callback,ui.camera);
@@ -187,7 +198,7 @@ final class Engine {
             if(ui.iso>0 && info.get(SENSOR_INFO_SENSITIVITY_RANGE)!=null){
                 b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
                 b.set(CaptureRequest.SENSOR_SENSITIVITY,info.get(SENSOR_INFO_SENSITIVITY_RANGE).clamp(ui.iso));
-                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,1000000000L/ui.shutter);
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,1000000000L/Math.max(fps,ui.shutter));
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION,1000000000L/fps);
             }
             if(awaitingCurve||confirmed){
@@ -258,7 +269,7 @@ final class Engine {
             fd=resolver.openFileDescriptor(pending,"rw");
             if(ten){
                 hardware=new HardwareVideo(()->worker.post(()->{if(hardware!=null)stop();}));
-                sink=hardware.prepare(fd.getFileDescriptor(),rotation,sound);
+                sink=hardware.prepare(fd.getFileDescriptor(),rotation,sound,fps);
                 pipe.attach(sink);
                 pipe.originNs=hardware.start();
                 started=true;
@@ -313,7 +324,7 @@ final class Engine {
                 if(ok && file!=null){
                     TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps);
                     if(ten)videoName=videoName.replace("PENDING",result.main10?"10BIT":"CHECK");
-                    note=result.note(ten);
+                    note=result.note(ten)+" · цель "+fps;
                     if(hw!=null && hw.interrupted())note="Запись прервана · "+note;
                 }
             }catch(RuntimeException e){note="Файл сохранён без проверки";}

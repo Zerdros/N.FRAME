@@ -10,23 +10,31 @@ import static android.hardware.camera2.CameraCharacteristics.*;
 import static android.media.MediaCodecInfo.CodecProfileLevel.*;
 
 final class TenBit {
-    static final int WIDTH=3840,HEIGHT=2160,FPS=24;
-    static final int RATE=40000000;
-    static boolean supported(CameraCharacteristics info){
-        DynamicRangeProfiles profiles=info.get(REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
-        Range<Integer>[] targets=info.get(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        if(profiles==null||!profiles.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10)
-            ||targets==null||!Arrays.asList(targets).contains(new Range<>(FPS,FPS)))return false;
-        return !encoders().isEmpty();
+    static final int WIDTH=3840,HEIGHT=2160;
+    static String problem(CameraCharacteristics info,int fps){
+        try{
+            DynamicRangeProfiles profiles=info.get(REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+            if(profiles==null||!profiles.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10))return "Нет HLG10";
+            Range<Integer>[] targets=info.get(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if(targets==null||!Arrays.asList(targets).contains(new Range<>(fps,fps)))return "Нет фиксированной частоты Camera2";
+            android.hardware.camera2.params.StreamConfigurationMap map=info.get(SCALER_STREAM_CONFIGURATION_MAP);
+            if(map!=null){
+                android.util.Size size=new android.util.Size(WIDTH,HEIGHT);
+                Class<android.graphics.SurfaceTexture> type=android.graphics.SurfaceTexture.class;
+                if(!Arrays.asList(map.getOutputSizes(type)).contains(size))return "Нет потока 4K";
+                if(!VideoMode.fastEnough(map.getOutputMinFrameDuration(type,size),fps))return "Камера медленнее в 4K";
+            }
+            return encoders(fps).isEmpty()?"Нет подходящего HEVC Main10":null;
+        }catch(RuntimeException e){return "Не удалось проверить режим";}
     }
-    static List<String> encoders(){
+    static List<String> encoders(int fps){
         List<String> names=new ArrayList<>();
         for(MediaCodecInfo codec:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
             if(!codec.isEncoder()||!codec.isHardwareAccelerated()||codec.isAlias())continue;
             try{
                 MediaCodecInfo.CodecCapabilities caps=codec.getCapabilitiesForType("video/hevc");
-                if(!caps.getVideoCapabilities().areSizeAndRateSupported(WIDTH,HEIGHT,FPS)
-                    ||!caps.getVideoCapabilities().getBitrateRange().contains(RATE))continue;
+                if(!caps.getVideoCapabilities().areSizeAndRateSupported(WIDTH,HEIGHT,fps)
+                    ||!caps.getVideoCapabilities().getBitrateRange().contains(VideoMode.bitrate(fps)))continue;
                 boolean surface=false;
                 for(int fmt:caps.colorFormats)if(fmt==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)surface=true;
                 if(surface)for(MediaCodecInfo.CodecProfileLevel pl:caps.profileLevels){

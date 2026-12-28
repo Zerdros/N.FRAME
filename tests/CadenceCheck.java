@@ -2,7 +2,7 @@ package studio.rinnco.frame;
 
 public class CadenceCheck {
     public static void main(String[] args){
-        for(int fps:new int[]{24,30}){
+        for(int fps:new int[]{24,30,60}){
             Cadence stable=new Cadence(fps),late=new Cadence(fps);
             int total=3600*fps;
             for(int i=0;i<total;i++){
