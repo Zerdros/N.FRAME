@@ -2,6 +2,15 @@ package studio.rinnco.frame;
 
 final class VideoMode {
     static final int[] rates={24,30,60};
+    static int nextRate(int current,boolean ten,String[] errors){
+        int count=ten?3:2;
+        int start=current==24?0:current==30?1:2;
+        for(int step=1;step<=count;step++){
+            int i=(start+step)%count;
+            if(!ten||errors==null||errors[i]==null)return rates[i];
+        }
+        return current;
+    }
     // A fixed AE range wins. For 60 only, accept the tightest advertised
     // range ending at 60. A lower actual recording rate is reported separately.
     static boolean betterRange(int target,int lower,int upper,int best){

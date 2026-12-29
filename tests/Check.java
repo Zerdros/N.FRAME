@@ -1,6 +1,12 @@
 package studio.rinnco.frame;
 class Check {
  public static void main(String[] args){
+    assert VideoMode.nextRate(24,false,null)==30;
+    assert VideoMode.nextRate(30,false,null)==24;
+    assert VideoMode.nextRate(30,true,null)==60;
+    assert VideoMode.nextRate(60,true,null)==24;
+    assert VideoMode.nextRate(30,true,new String[]{null,null,"x"})==24;
+    assert VideoMode.nextRate(24,true,new String[]{null,"x","x"})==24;
   assert VideoMode.retryRate(60,new String[]{null,null,"no"})==30;
   assert VideoMode.retryRate(60,new String[]{null,"no","no"})==24;
   assert VideoMode.retryRate(30,new String[]{"no","no",null})==0;

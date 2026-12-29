@@ -1,17 +1,17 @@
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index c5fae44..9d8d030 100644
+index 68f01c0..e65a0ea 100644
 --- a/AndroidManifest.xml
 +++ b/AndroidManifest.xml
 @@ -1 +1 @@
--<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame" android:versionCode="14" android:versionName="0.12">
-+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame.lab" android:versionCode="14" android:versionName="0.12-lab">
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame" android:versionCode="15" android:versionName="0.13">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame.lab" android:versionCode="15" android:versionName="0.13-lab">
 @@ -7,2 +7,2 @@
 -    <application android:label="N.FRAME" android:icon="@drawable/lens" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
 -        <activity android:name=".CameraScreen" android:screenOrientation="portrait" android:exported="true">
 +    <application android:label="N.FRAME LAB" android:icon="@drawable/lens" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
 +        <activity android:name="studio.rinnco.frame.CameraScreen" android:screenOrientation="portrait" android:exported="true">
 diff --git a/src/studio/rinnco/frame/CameraScreen.java b/src/studio/rinnco/frame/CameraScreen.java
-index c328b63..f7d7a7a 100644
+index 8f38c88..e7c4318 100644
 --- a/src/studio/rinnco/frame/CameraScreen.java
 +++ b/src/studio/rinnco/frame/CameraScreen.java
 @@ -110 +110 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
@@ -19,7 +19,7 @@ index c328b63..f7d7a7a 100644
 +        header=row(panel,land?42:46);header.setPadding(dp(6),0,dp(4),0);labKey=text(Diagnostics.exists()?"TXT":"TEST",16,RED);labKey.setBackground(pill(0xff242426,24));labKey.setOnClickListener(v->lab());add(header,labKey);timer=text("● 00:00:00",15,RED);add(header,timer);
 @@ -184,0 +185 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +            if(testing){abortLab("manual");return;}
-@@ -366,0 +368,93 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -373,0 +375,93 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +    private boolean testing,aborted,stageStarted;
 +    private int completed;
 +    private boolean saved30;
@@ -113,9 +113,9 @@ index c328b63..f7d7a7a 100644
 +            });
 +        });
 +    }
-@@ -367,0 +462 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -374,0 +469 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +        if(testing)return;
-@@ -483 +578,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -490 +585,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -    void recording(){rec=true;busy=false;start=SystemClock.elapsedRealtime();take.invalidate();tick();}
 +    void recording(){
 +        if(testing){
@@ -123,24 +123,24 @@ index c328b63..f7d7a7a 100644
 +            timer.postDelayed(timedStop,aborted?1:60000);
 +        }
 +        rec=true;busy=false;start=SystemClock.elapsedRealtime();take.invalidate();tick();}
-@@ -485,0 +586 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -492,0 +593 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +        if(testing&&hot())abortLab("thermal");
-@@ -499,0 +601 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -506,0 +608 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +            if(testing){advance("saved="+(u!=null)+" "+note);return;}
-@@ -512,0 +615,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -523,0 +626,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +        if(testing){
 +            if(stageStarted)return;
 +            if(aborted||hot()){aborted=true;Diagnostics.event("aborted before start or thermal limit");finishLab();return;}
 +            stageStarted=true;lock();Engine current=engine;worker.post(()->current.start(false));return;
 +        }
-@@ -516 +623,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -527 +634,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
 +    void error(String stage){live=false;
 +        if(testing){
 +            Diagnostics.event("camera_error="+stage);
 +            if(!stageStarted){advance("unavailable "+stage);return;}
 +        }message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
-@@ -527 +638,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -538 +649,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -        if(!allowed(CAMERA)){message.setText("Разрешить доступ к камере");return;}
 +        if(!allowed(CAMERA)){
 +            message.setText("Разрешить доступ к камере");
@@ -148,13 +148,13 @@ index c328b63..f7d7a7a 100644
 +                Diagnostics.stop(Diagnostics.active,"permission");labKey.setText("TXT");}
 +            return;
 +        }
-@@ -537 +653,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -548 +664,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -    public void surfaceDestroyed(SurfaceHolder holder){shutdown();}
 +    public void surfaceDestroyed(SurfaceHolder holder){
 +        if(testing&&stageStarted){aborted=true;Diagnostics.event("surface_lost");}
 +        shutdown();
 +    }
-@@ -539 +658,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -550 +669,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -    @Override protected void onPause(){orientation.disable();resumed=false;shutdown();super.onPause();}
 +    @Override protected void onPause(){orientation.disable();resumed=false;
 +        if(testing){aborted=true;Diagnostics.event("background");timer.removeCallbacks(timedStop);
@@ -162,7 +162,7 @@ index c328b63..f7d7a7a 100644
 +        shutdown();super.onPause();}
 diff --git a/src/studio/rinnco/frame/Diagnostics.java b/src/studio/rinnco/frame/Diagnostics.java
 new file mode 100644
-index 0000000..4d14dd9
+index 0000000..153c894
 --- /dev/null
 +++ b/src/studio/rinnco/frame/Diagnostics.java
 @@ -0,0 +1,61 @@
@@ -183,7 +183,7 @@ index 0000000..4d14dd9
 +    volatile int frames,submitted;
 +    private Diagnostics(Context app){
 +        this.app=app;
-+        log.add(0,"N.FRAME LAB 0.12 / "+Build.MANUFACTURER+" "+Build.MODEL+" API="+Build.VERSION.SDK_INT+
++        log.add(0,"N.FRAME LAB 0.13 / "+Build.MANUFACTURER+" "+Build.MODEL+" API="+Build.VERSION.SDK_INT+
 +            " SoC="+Build.SOC_MODEL+" cores="+Runtime.getRuntime().availableProcessors());
 +        log.add(0,"CPU is app process time (100% = one core). thermal=Android status 0..6. Battery temperature is not CPU temperature.");
 +    }

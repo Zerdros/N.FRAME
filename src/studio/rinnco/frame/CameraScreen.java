@@ -229,23 +229,15 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             }
         }
     }
-    void choose(String title,String[] names,int selected,java.util.function.IntConsumer done){
-        new AlertDialog.Builder(this).setTitle(title).setNegativeButton("Отмена",null).setSingleChoiceItems(names,selected,(d,n)->{
-            d.dismiss();done.accept(n);
-        }).show();
-    }
     boolean variable(){return ten&&fps==60&&engine!=null&&engine.sixty!=null&&engine.sixty.getLower()<60;}
-    void fpsMenu(){
-        String[] errors=ten&&engine!=null?engine.problems:null;
-        String[] labels=ten?new String[]{"24 FPS","30 FPS","60 FPS"}:new String[]{"24 FPS","30 FPS"};
-        if(ten&&engine!=null&&engine.sixty!=null&&engine.sixty.getLower()<60)
-            labels[2]=engine.sixty.getLower()+"–60 FPS · переменная";
-        if(errors!=null)for(int i=0;i<labels.length;i++)
-            if(errors[i]!=null)labels[i]+=" · недоступно";
-        choose(ten?(width==3840?"4K":"FHD")+" · N-Log 10 бит":"Частота кадров",labels,fps==24?0:fps==30?1:2,n->{
-            if(errors!=null&&errors[n]!=null){toast(errors[n]);return;}
-            format(width,VideoMode.rates[n],mode);
-        });
+    String[] knownErrors;
+    int knownWidth,knownMode;
+    boolean knownFront;
+    void nextFps(){
+        String[] errors=width==knownWidth&&mode==knownMode&&front==knownFront?knownErrors:null;
+        int next=VideoMode.nextRate(fps,ten,errors);
+        if(next==fps){toast("Доступно только "+fps+" FPS");return;}
+        format(width,next,mode);
     }
     void format(int nextWidth,int nextFps,int nextMode){
         if(width==nextWidth&&fps==nextFps&&mode==nextMode&&live)return;
@@ -256,9 +248,9 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     void update(){shutter=Math.max(fps,shutter);refresh();if(engine!=null)camera.post(engine::apply);}
     void refresh(){
         settings.removeAllViews();manual.removeAllViews();lenses.removeAllViews();
-        key(settings,(width==1920?"FHD":"4K")+" ▾",WHITE,()->choose("Разрешение",new String[]{"FHD · 1920 × 1080","4K · 3840 × 2160"},width==1920?0:1,n->format(n==0?1920:3840,fps,mode)));
-        key(settings,(variable()?"≤60":""+fps)+" FPS ▾",WHITE,this::fpsMenu).setTextSize(11);
-        key(settings,Crop.names[mode],RED,()->choose("Формат кадра",Crop.names,mode,n->format(width,fps,n)));
+        key(settings,width==1920?"FHD":"4K",WHITE,()->format(width==1920?3840:1920,fps,mode));
+        key(settings,(variable()?"≤60":""+fps)+" FPS",WHITE,this::nextFps);
+        key(settings,Crop.names[mode],RED,()->format(width,fps,(mode+1)%Crop.names.length));
         key(settings,sound?"ЗВУК +":"БЕЗ ЗВ.",sound?WHITE:GREY,()->{
             if(!sound&&!allowed(RECORD_AUDIO))requestPermissions(new String[]{RECORD_AUDIO},2);
             else{sound=!sound;refresh();}
@@ -281,22 +273,25 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 
         key(manual,"ISO\n"+(iso==0?"AUTO":iso),WHITE,()->{
             int[] a={0,50,100,200,400,800,1600,3200};
-            choose("ISO и выдержка",new String[]{"Авто","50","100","200","400","800","1600","3200"},-1,n->{iso=a[n];update();});
+            manualSheet("ISO",new String[]{"Авто","50","100","200","400","800","1600","3200"},java.util.Arrays.binarySearch(a,iso),n->{iso=a[n];update();});
         });
         key(manual,"SHUTTER\n"+(iso==0?"AUTO":"1/"+shutter),WHITE,()->{
             int[] a=fps==60?new int[]{0,60,96,120,250,500,1000}:new int[]{0,48,60,96,120,250,500,1000};
             String[] options=new String[a.length];
             options[0]="Авто";
             for(int j=1;j<a.length;j++)options[j]="1/"+a[j];
-            choose("Выдержка",options,-1,n->{
+            manualSheet("Выдержка",options,iso==0?0:java.util.Arrays.binarySearch(a,shutter),n->{
                 if(n==0)iso=0;else{if(iso==0)iso=100;shutter=Math.max(fps,a[n]);}update();
             });
         });
         key(manual,"WB\n"+(wb?"LOCK":"AUTO"),WHITE,()->{wb=!wb;update();});
-        key(manual,"FOCUS\n"+(front?"FIX":focus<0?"AF":focus+" D"),WHITE,()->{
+        float[] diopters={-1,0,.5f,1,2,4,8};
+        String[] distances={"AF","∞","2 м","1 м","50 см","25 см","12,5 см"};
+        int focusIndex=Math.max(0,java.util.Arrays.binarySearch(diopters,focus));
+        key(manual,"FOCUS\n"+(front?"FIX":distances[focusIndex]),WHITE,()->{
             if(front)return;
-            choose("Фокус",new String[]{"Авто","∞","2 м","1 м","50 см","25 см","12.5 см"},-1,n->{
-                focus=new float[]{-1,0,.5f,1,2,4,8}[n];update();
+            manualSheet("Фокус",distances,focusIndex,n->{
+                focus=diopters[n];update();
             });
         });
         for(int i=0;i<manual.getChildCount();i++){
@@ -342,10 +337,21 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         return box;
     }
     void segments(LinearLayout box,String[] options,int initial,java.util.function.IntConsumer choose){
-        LinearLayout strip=row(box,46);
+        buttons(box,options,initial,choose,options.length,null);
+    }
+    void manualSheet(String title,String[] options,int initial,java.util.function.IntConsumer change){
+        LinearLayout box=sheet(title);
+        TextView value=caption(box,"");
+        value.setGravity(Gravity.CENTER);value.setTextColor(RED);value.setTextSize(20);
+        buttons(box,options,initial,change,4,value);
+    }
+    void buttons(LinearLayout box,String[] options,int initial,java.util.function.IntConsumer choose,int columns,TextView value){
+        LinearLayout strip=null;
         TextView[] buttons=new TextView[options.length];
         java.util.function.IntConsumer select=n->{
+            if(value!=null&&n>=0)value.setText(options[n]);
             for(int j=0;j<buttons.length;j++){
+                buttons[j].setSelected(n==j);
                 buttons[j].setTextColor(n==j?Color.BLACK:WHITE);
                 GradientDrawable g=pill(n==j?WHITE:0xff222224,25);
                 if(n!=j)g.setStroke(dp(1),0xff48484a);
@@ -354,6 +360,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         };
         for(int i=0;i<options.length;i++){
             int index=i;
+            if(i%columns==0)strip=row(box,46);
             TextView t=buttons[i]=text(options[i],12,WHITE);
             t.setOnClickListener(v->{choose.accept(index);select.accept(index);});
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);lp.setMargins(dp(2),dp(3),dp(2),dp(3));strip.addView(t,lp);
@@ -405,8 +412,8 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             profile=i;ten=i==Grade.LOG&&preferTen;fps=Math.min(fps,30);logSource="…";depthUI.run();restart();
         });
         box.addView(depth,-1,-2);depthUI.run();
-        TextView rates=caption(box,"Выбрать FPS  ▾");
-        rates.setOnClickListener(v->fpsMenu());
+        TextView rates=caption(box,"Сменить FPS  ↻");
+        rates.setOnClickListener(v->nextFps());
         TextView name=caption(box,"LUT   /   "+looks[look]);
         HorizontalScrollView scroll=new HorizontalScrollView(this);
         LinearLayout cards=new LinearLayout(this);scroll.addView(cards);box.addView(scroll,-1,dp(108));
@@ -504,6 +511,10 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     }
     boolean allowed(String permission){return checkSelfPermission(permission)==0;}
     void ready(){
+        if(ten&&engine!=null){
+            knownErrors=engine.problems;
+            knownWidth=width;knownMode=mode;knownFront=front;
+        }
         live=true;message.setVisibility(View.GONE);
         if(profile==Grade.LOG){
             logSource=ten?"10 bit":engine.confirmed?"CAM":"SDR";
