@@ -57,11 +57,12 @@ final class Looks {
         }
         if(k!=0){
             // Preserve a neutral black and ease stylized tints out of specular whites.
-            float tint=soft(l/.13f)*soft((1-l)/.17f);
+            float tint=soft(l/.16f)*soft((1-l)/.22f);
+            // Smooth the transition into bright skin and protect low-light colour.
             float skin=soft((r-g)*9)*soft((g-b)*12)*mid;
             if(k!=5&&k!=8&&k!=9&&k!=11&&k!=12){
-                tint*=1-.56f*skin;
-                s=mix(s,1,.35f*skin);
+                tint*=1-.72f*skin;
+                s=mix(s,1,.48f*skin);
             }
             cr*=tint;cg*=tint;cb*=tint;
             y=mix(l,y,soft(l/.16f)*soft((1-l)/.19f));

@@ -27,24 +27,40 @@ final class Pipeline {
     private EGLSurface current;
     private float[] extraUV;
     private int uvOffset=-1;
-    int zebra;
+    int zebra,tech,assist,techLoc,assistLoc,userTexture;
+    boolean previewOnly,bypass,hlg;
+    Cube loaded;
+    void upload(Cube cube){
+        if(cube==null||cube==loaded)return;
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D,userTexture);
+        if(ten)glTexImage2D(GL_TEXTURE_2D,0,GLES30.GL_RGB10_A2,1089,33,0,GL_RGBA,
+            GLES30.GL_UNSIGNED_INT_2_10_10_10_REV,cube.packed);
+        else glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1089,33,0,GL_RGBA,GL_UNSIGNED_BYTE,cube.bytes);
+        glActiveTexture(GL_TEXTURE0);
+        loaded=cube;
+    }
     boolean flat,ten;
     volatile boolean softwareLog;
     int vertexBuffer;
     // Nikon N-Log Specification 1.0, pp. 4–5. HLG 75% is our reference
     // white (linear 0.26496). The encoder maps normalized RGB to legal range.
     static final String HLG=
-        "vec3 fromHLG(vec3 v,int preset,float strength){v=clamp(v,0.,1.);"+
+        "uniform int technical;vec3 fromHLG(vec3 v,int preset,float strength){v=clamp(v,0.,1.);"+
         "vec3 lin=mix(v*v/3.,(exp((v-.55991073)/.17883277)+.28466892)/12.,step(vec3(.5),v));"+
         "vec3 scene=lin/.26496256;"+
-        "if(preset==0||strength<=0.){"+
+        "if(technical==5)return v;"+
+        "if(technical==0&&(preset==0||strength<=0.)){"+
         "vec3 toe=650.*pow(scene+.0075,vec3(1./3.));"+
         "vec3 high=150.*log(max(scene,vec3(.328)))+619.;"+
         "return (mix(toe,high,step(vec3(.328),scene))-64.)/876.;}"+
         // Creative LUTs expect display RGB. Compress highlights before the OETF.
         "vec3 rgb=mat3(1.660491,-.124550,-.018151,-.587641,1.132900,-.100579,-.072850,-.008349,1.118730)*scene;"+
         "float peak=max(max(rgb.r,rgb.g),rgb.b);"+
-        "if(peak>.65)rgb*=(1.-.1225/(peak-.3))/peak;"+
+        "float knee=technical==2?.43:(technical==4?.55:.65);"+
+        "if(peak>knee)rgb*=(1.-(1.-knee)*(1.-knee)/(peak+1.-2.*knee))/peak;"+
+        "float sat=technical==3?.90:(technical==4?.78:1.);"+
+        "rgb=mix(vec3(dot(rgb,vec3(.2126,.7152,.0722))),rgb,sat);"+
         "rgb=max(rgb,vec3(0.));"+
         "return mix(4.5*rgb,1.099*pow(rgb,vec3(.45))-.099,step(vec3(.018),rgb));}";
     static final String YUV=
@@ -86,6 +102,9 @@ final class Pipeline {
                     .replace("texture2D(","texture(").replace("gl_FragColor","pixel");
             }
         }
+        src=src.replace("PEAK",ten?
+            "if(assist==1&&fwidth(lum)>.047)c=vec3(1.,.2,.12);":
+            "if(assist==1&&abs(lum-dot(texture2D(tex,clamp(u+vec2(.0008,0.),0.,1.)).rgb,weights))>.09)c=vec3(1.,.2,.12);");
         int n=glCreateShader(type);
         glShaderSource(n,src);glCompileShader(n);
         int[] ok=new int[1];glGetShaderiv(n,GL_COMPILE_STATUS,ok,0);check(ok[0]!=0);
@@ -111,21 +130,39 @@ final class Pipeline {
         shader(GL_VERTEX_SHADER,"attribute vec2 p,t; uniform mat4 m; varying highp vec2 u; void main(){gl_Position=vec4(p,0.,1.);u=(m*vec4(t,0.,1.)).xy;}");
         shader(GL_FRAGMENT_SHADER,"#extension GL_OES_EGL_image_external : require\n"+
           "precision highp float; varying highp vec2 u; uniform samplerExternalOES tex; uniform highp sampler2D atlas;"+
-          "uniform int look; uniform float amount, zebra, flatMode, softwareLog, rows;"+
+          "uniform highp sampler2D customTable; uniform int assist;uniform int look; uniform float amount, zebra, flatMode, softwareLog, rows;"+
           "void main(){vec3 c=texture2D(tex,u).rgb;vec3 weights=vec3(.2126,.7152,.0722);"+
           "if(softwareLog>.5){vec3 v=clamp(c,0.,1.);"+
           "vec3 lin=mix(v/4.5,pow((v+.099)/1.099,vec3(1./.45)),step(vec3(.081),v));"+
           "c=.08+.82*log2(1.+15.*lin)/4.;}"+
           "if(flatMode>0.5)c=mix(vec3(dot(c,weights)),c,.78)*.84+.08;"+
-          "if(look>0&&amount>0.){vec3 p=clamp(c,0.,1.)*32.;float slice=floor(p.b);"+
+          "vec3 source=c;"+
+          "if(look==13&&amount>0.){vec3 p=clamp(c,0.,1.)*32.;float slice=floor(p.b);"+
+          "vec2 xy=vec2(p.r+slice*33.+.5,p.g+.5)/vec2(1089.,33.);"+
+          "c=mix(c,mix(texture2D(customTable,xy).rgb,texture2D(customTable,xy+vec2(1./33.,0.)).rgb,fract(p.b)),amount);}"+
+          "else if(look>0&&amount>0.){vec3 p=clamp(c,0.,1.)*32.;float slice=floor(p.b);"+
           "vec2 xy=vec2(p.r+slice*33.+.5,p.g+float(look)*33.+.5)/vec2(1089.,rows);"+
           "vec3 a=texture2D(atlas,xy).rgb;vec3 b=texture2D(atlas,xy+vec2(1./33.,0.)).rgb;"+
           "c=mix(c,mix(a,b,fract(p.b)),amount);}"+
+          "float lum=dot(source,weights);"+
+          "if(assist==2)c=lum<.03?vec3(.36,0.,.65):lum<.1?vec3(.1,.25,1.):lum>.95?vec3(1.,0.,0.):lum>.85?vec3(1.,.8,0.):abs(lum-.42)<.035?vec3(.2,.8,.35):vec3(lum);"+
+          "PEAK"+
           "if(zebra>0. && dot(c,weights)>=zebra){float stripe=step(.5,fract((gl_FragCoord.x+gl_FragCoord.y)/22.));"+
           "c=mix(c,vec3(stripe),.76);}gl_FragColor=vec4(c,1.);}");
         glBindAttribLocation(program,0,"p");glBindAttribLocation(program,1,"t");
         glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,v,0);check(v[0]!=0);
         glUseProgram(program);
+        techLoc=glGetUniformLocation(program,"technical");
+        assistLoc=glGetUniformLocation(program,"assist");
+        glActiveTexture(GL_TEXTURE2);glGenTextures(1,v,0);userTexture=v[0];
+        glBindTexture(GL_TEXTURE_2D,userTexture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,null);
+        glUniform1i(glGetUniformLocation(program,"customTable"),2);
+        glActiveTexture(GL_TEXTURE0);
         rangeLoc=glGetUniformLocation(program,"fullRange");
         matrixLoc=glGetUniformLocation(program,"m");
         lookLoc=glGetUniformLocation(program,"look");
@@ -175,7 +212,10 @@ final class Pipeline {
         }
         if(yuv)glUniform1i(rangeLoc,fullRange);
         glUniformMatrix4fv(matrixLoc,1,false,matrix,0);
-        glUniform1i(lookLoc,look);
+        boolean clean=dest==encoder&&previewOnly||dest==screen&&bypass;
+        glUniform1i(techLoc,hlg?5:clean?0:tech);
+        glUniform1i(assistLoc,dest==screen?assist:0);
+        glUniform1i(lookLoc,clean||hlg?0:look);
         glUniform1f(amountLoc,amount);
         glUniform1f(zebraLoc,dest==screen?zebra*.01f:0);
         glUniform1f(flatLoc,flat?1:0);
@@ -215,6 +255,28 @@ final class Pipeline {
         if(encoder!=null && economy && (skip=!skip))return;
         draw(screen,w,h,previewUV,look,amount);
         check(eglSwapBuffers(display,screen));
+    }
+    private final ByteBuffer scopePixels=ByteBuffer.allocateDirect(128*72*4);
+    long scopeTime;
+    void waveform(CameraScreen ui,Crop crop,int rotation,int look,float amount){
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now-scopeTime<220)return;
+        scopeTime=now;
+        if(sample==null)sample=eglCreatePbufferSurface(display,cfg,new int[]{EGL_WIDTH,448,EGL_HEIGHT,448,EGL_NONE},0);
+        if(sample==EGL_NO_SURFACE)return;
+        try{
+            drawAt(sample,0,0,128,72,crop.uv(rotation,true),look,amount);
+            scopePixels.clear();
+            glReadPixels(0,0,128,72,GL_RGBA,GL_UNSIGNED_BYTE,scopePixels);
+            float[] dots=new float[128*72*2];
+            for(int i=0;i<128*72;i++){
+                int r=scopePixels.get()&255,g=scopePixels.get()&255,b=scopePixels.get()&255;
+                scopePixels.get();
+                dots[2*i]=i%128;
+                dots[2*i+1]=64-(r*.2126f+g*.7152f+b*.0722f)/4;
+            }
+            ui.wave=dots;ui.guide.postInvalidate();
+        }finally{bind(screen);}
     }
     Bitmap[] thumbnails(Crop crop,int rotation){
         final int edge=112,cols=4,count=Looks.names.length;

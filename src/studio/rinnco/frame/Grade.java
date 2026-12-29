@@ -3,7 +3,10 @@ package studio.rinnco.frame;
 // Eight-bit fallback: independent log transfer function, applied to each linear RGB channel.
 final class Grade {
     static final int STANDARD=0, FLAT=1, LOG=2;
-    static final String[] names={"Standard","Flat","N-Log"};
+    static final String[] names={"Standard","Flat","N-Log N.F"};
+    static boolean logFile(int technical,int look,float amount,boolean monitor){
+        return monitor||technical==0&&fileLook(look,amount,false)==0;
+    }
     static int fileLook(int look,float strength,boolean previewOnly){
         return previewOnly || strength<=0 ? 0 : look;
     }

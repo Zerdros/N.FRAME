@@ -21,6 +21,11 @@ final class VideoMode {
         if(failed!=24 && (problems==null||problems[0]==null))return 24;
         return 0;
     }
+    static int outputRate(int width,int fps,boolean high){
+        if(!high||fps>60)return bitrate(fps);
+        if(width==3840)return fps==60?160000000:fps==30?120000000:100000000;
+        return fps==60?100000000:fps==30?60000000:50000000;
+    }
     static int bitrate(int fps){return fps==60?80000000:fps==30?50000000:40000000;}
     static boolean fastEnough(long ns,int fps){
         return ns==0 || ns*fps<=1002000000L;

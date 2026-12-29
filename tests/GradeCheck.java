@@ -5,6 +5,11 @@ import java.util.Locale;
 
 class GradeCheck {
     public static void main(String[] args)throws Exception{
+        assert Grade.logFile(1,1,1,true);
+        assert Grade.logFile(0,0,1,false);
+        assert !Grade.logFile(1,0,0,false);
+        assert !Grade.logFile(0,13,1,false);
+        assert Grade.logFile(0,13,0,false);
         for(int max:new int[]{16,32,64,128,256}){
             float[] p=Grade.points(max);
             assert p.length==Math.min(128,max)*2;

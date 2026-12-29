@@ -42,6 +42,7 @@ final class Engine {
     }
     boolean validateRate(int ticket,int rate,int targetMode,Crop target){
         if(!ten)return true;
+        if(rate==25&&TenBit.problem(info,25,width,target)==null)return true;
         problems=check(targetMode,target);
         int valid=SwitchPlan.supported(rate,problems);
         if(valid==rate)return true;
@@ -135,7 +136,7 @@ final class Engine {
     private volatile long lastFrameMs;
     private String warning;
     private boolean withAudio;
-    private int bitrate(){return ten?VideoMode.bitrate(fps):Math.max(6000000,crop.w*crop.h*6);}
+    private int bitrate(){return ten?VideoMode.outputRate(width,fps,ui.highRate):Math.max(6000000,crop.w*crop.h*6);}
     private long available(){
         try{return new StatFs(Environment.getExternalStorageDirectory().getPath()).getAvailableBytes();}
         catch(RuntimeException ignored){return -1;}
@@ -210,7 +211,15 @@ final class Engine {
                     pipe.zebra=ui.zebra;pipe.economy=ui.economy;
                     stage=ten?"Кадр HLG10 или вывод GPU":"Вывод GPU";
                     long before=pipe.lastStamp,texture=pipe.previousTexture;
+                    pipe.tech=ten?ui.tech:0;
+                    pipe.assist=ui.assist;
+                    pipe.hlg=ui.hlg;
+                    pipe.bypass=ui.bypass;
+                    pipe.previewOnly=ui.monitor;
+                    pipe.upload(ui.custom);
                     pipe.frame(crop,rotation,w,h,ui.look,ui.amount,ui.monitor);
+                    if(ui.assist==3&&pipe.previousTexture!=texture)
+                        pipe.waveform(ui,crop,rotation,ui.look,ui.amount);
                     if(started&&pipe.lastStamp!=before)lastFrameMs=SystemClock.elapsedRealtime();
                     if(!ready&&!switching&&pipe.previousTexture!=texture){
                         int ticket=revision;
@@ -257,6 +266,27 @@ final class Engine {
             worker.postDelayed(openTimeout,8000);
         }catch(Exception e){fail();}
     }
+    volatile android.hardware.camera2.params.ColorSpaceTransform matrix;
+    boolean basic;
+    private void retryBasic(){
+        if(basic||closed)return;
+        basic=true;
+        ui.runOnUiThread(()->{if(ui.engine==this)ui.toast("Камера вернулась к штатной обработке");});
+        apply();
+    }
+    private final CameraCaptureSession.CaptureCallback audit=new CameraCaptureSession.CaptureCallback(){
+        CaptureRequest seen;
+        public void onCaptureCompleted(CameraCaptureSession session,CaptureRequest req,TotalCaptureResult result){
+            if(closed||seen==req&&matrix!=null)return;
+            if(ui.kelvin==0)matrix=result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+            if(seen==req)return;
+            seen=req;
+
+        }
+        public void onCaptureFailed(CameraCaptureSession s,CaptureRequest req,CaptureFailure failure){
+            if(!closed&&s==session&&!basic&&(ten||ui.kelvin>0)&&failure.getReason()==CaptureFailure.REASON_ERROR)retryBasic();
+        }
+    };
     void apply(){
         if(closed||session==null||ui.engine!=this)return;
         try{
@@ -269,7 +299,10 @@ final class Engine {
             if(zoom!=null)b.set(CaptureRequest.CONTROL_ZOOM_RATIO,zoom.clamp(ui.zoom));
             Range<Integer> range=requested;
             if(range!=null)b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
-            if(Boolean.TRUE.equals(info.get(CONTROL_AWB_LOCK_AVAILABLE)))b.set(CaptureRequest.CONTROL_AWB_LOCK,ui.wb);
+            if(!basic&&ten&&ui.minimal)Processing.minimal(info,b);
+            if(!basic&&ui.kelvin>0&&Processing.manualColor(info)&&matrix!=null)
+                Processing.kelvin(b,ui.kelvin,matrix);
+            else if(Boolean.TRUE.equals(info.get(CONTROL_AWB_LOCK_AVAILABLE)))b.set(CaptureRequest.CONTROL_AWB_LOCK,ui.wb);
             Float near=info.get(LENS_INFO_MINIMUM_FOCUS_DISTANCE);
             if(ui.focus>=0 && near!=null && near>0){
                 b.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_OFF);
@@ -278,7 +311,7 @@ final class Engine {
             if(ui.iso>0 && info.get(SENSOR_INFO_SENSITIVITY_RANGE)!=null){
                 b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
                 b.set(CaptureRequest.SENSOR_SENSITIVITY,info.get(SENSOR_INFO_SENSITIVITY_RANGE).clamp(ui.iso));
-                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,1000000000L/SwitchPlan.effective(ui.shutter,fps));
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,1000000000L/(ui.angle?fps*2:SwitchPlan.effective(ui.shutter,fps)));
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION,1000000000L/fps);
             }
             if(awaitingCurve||confirmed){
@@ -287,8 +320,8 @@ final class Engine {
                 b.set(CaptureRequest.TONEMAP_CURVE,new TonemapCurve(p,p,p));
             }
             stage="Настройки камеры";
-            session.setRepeatingRequest(b.build(),awaitingCurve?verifyCurve:null,ui.camera);
-        }catch(Exception e){if(awaitingCurve)softwareFallback();else fail();}
+            session.setRepeatingRequest(b.build(),awaitingCurve?verifyCurve:basic?null:audit,ui.camera);
+        }catch(Exception e){if(awaitingCurve)softwareFallback();else if(!basic&&(ten||ui.kelvin>0))retryBasic();else fail();}
     }
     Uri create(boolean video)throws IOException{
         ContentValues v=new ContentValues();
@@ -296,6 +329,8 @@ final class Engine {
         int effect=Grade.fileLook(ui.look,ui.amount,ui.monitor);
         String tag=profile==Grade.LOG?(confirmed?"NLOG_CAM":"NLOG_SDR"):Grade.names[profile];
         if(ten)tag=video?"NLOG_PENDING":"NLOG_JPEG";
+        if(ten&&ui.hlg)tag="HLG_PENDING";
+        else if(ten&&!ui.monitor&&ui.tech>0)tag+="_T"+ui.tech;
         if(effect>0)tag+="_LUT"+effect+"_"+Math.round(ui.amount*100);
         v.put("_display_name","NF_"+tag+"_"+System.currentTimeMillis()+(video?".mp4":".jpg"));
         if(video)videoName=v.getAsString("_display_name");
@@ -327,6 +362,8 @@ final class Engine {
     void photo(){
         if(closed){ui.saved(null,null);return;}
         try{
+            pipe.tech=ten&&!ui.monitor?ui.tech:0;
+            pipe.upload(ui.custom);
             Bitmap bitmap=pipe.photo(crop,VideoMode.mediaAngle(rotation,ui.captureTilt,front),Grade.fileLook(ui.look,ui.amount,ui.monitor),ui.amount);
             ui.files.execute(()->savePhoto(bitmap));
         }catch(RuntimeException|OutOfMemoryError e){ui.saved(null,"Недостаточно ресурсов для фото · попробуй FHD");}
@@ -356,7 +393,7 @@ final class Engine {
                 long id=++recordingId;
                 hardware=new HardwareVideo(()->worker.post(()->{if(id==recordingId&&hardware!=null)interrupt("Сбой кодировщика");}));
                 sink=hardware.prepare(fd.getFileDescriptor(),angle,sound,fps,crop,
-                    Grade.fileLook(ui.look,ui.amount,ui.monitor)==0);
+                    Grade.logFile(ui.tech,ui.look,ui.amount,ui.monitor),ui.hlg,ui.highRate);
                 pipe.attach(sink);
                 pipe.originNs=hardware.start();
                 started=true;monitor();

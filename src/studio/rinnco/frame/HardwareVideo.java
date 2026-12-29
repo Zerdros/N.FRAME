@@ -41,18 +41,18 @@ final class HardwareVideo {
     }
     HardwareVideo(Runnable error){this.error=error;}
 
-    Surface prepare(FileDescriptor output,int rotation,boolean sound,int fps,Crop crop,boolean logOutput)throws IOException{
+    Surface prepare(FileDescriptor output,int rotation,boolean sound,int fps,Crop crop,boolean logOutput,boolean hlg,boolean highRate)throws IOException{
         MediaFormat f=createVideoFormat(MIMETYPE_VIDEO_HEVC,crop.w,crop.h);
         f.setInteger(KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(KEY_PROFILE,HEVCProfileMain10);
         f.setInteger(KEY_FRAME_RATE,fps);
-        f.setInteger(KEY_BIT_RATE,VideoMode.bitrate(fps));
+        f.setInteger(KEY_BIT_RATE,VideoMode.outputRate(crop.h>=1080&&crop.w>1920?3840:1920,fps,highRate));
         f.setInteger(KEY_I_FRAME_INTERVAL,1);
         f.setInteger(KEY_MAX_B_FRAMES,0);
         f.setInteger(KEY_COLOR_STANDARD,logOutput?COLOR_STANDARD_BT2020:COLOR_STANDARD_BT709);
         f.setInteger(KEY_COLOR_RANGE,COLOR_RANGE_LIMITED);
         // Android has no Nikon transfer tag. Require manual log interpretation in post.
-        f.setInteger(KEY_COLOR_TRANSFER,COLOR_TRANSFER_SDR_VIDEO);
+        f.setInteger(KEY_COLOR_TRANSFER,hlg?COLOR_TRANSFER_HLG:COLOR_TRANSFER_SDR_VIDEO);
         Surface surface=null;
         for(String name:TenBit.encoders(fps,crop)){
             MediaCodec candidate=null;
