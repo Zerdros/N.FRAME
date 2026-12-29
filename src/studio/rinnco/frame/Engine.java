@@ -355,7 +355,8 @@ final class Engine {
             if(ten){
                 long id=++recordingId;
                 hardware=new HardwareVideo(()->worker.post(()->{if(id==recordingId&&hardware!=null)interrupt("Сбой кодировщика");}));
-                sink=hardware.prepare(fd.getFileDescriptor(),angle,sound,fps,crop);
+                sink=hardware.prepare(fd.getFileDescriptor(),angle,sound,fps,crop,
+                    Grade.fileLook(ui.look,ui.amount,ui.monitor)==0);
                 pipe.attach(sink);
                 pipe.originNs=hardware.start();
                 started=true;monitor();

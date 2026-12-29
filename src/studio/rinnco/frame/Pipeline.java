@@ -31,12 +31,22 @@ final class Pipeline {
     boolean flat,ten;
     volatile boolean softwareLog;
     int vertexBuffer;
-    // The camera supplies HLG in BT.2020. Convert to linear light before N.FRAME log.
+    // Nikon N-Log Specification 1.0, pp. 4–5. HLG 75% is our reference
+    // white (linear 0.26496). The encoder maps normalized RGB to legal range.
     static final String HLG=
-        "vec3 fromHLG(vec3 v){v=clamp(v,0.,1.);"+
+        "vec3 fromHLG(vec3 v,int preset,float strength){v=clamp(v,0.,1.);"+
         "vec3 lin=mix(v*v/3.,(exp((v-.55991073)/.17883277)+.28466892)/12.,step(vec3(.5),v));"+
-        "vec3 rgb=mat3(1.660491,-.124550,-.018151,-.587641,1.132900,-.100579,-.072850,-.008349,1.118730)*lin;"+
-        "return .08+.82*log2(1.+15.*clamp(rgb,0.,1.))/4.;}";
+        "vec3 scene=lin/.26496256;"+
+        "if(preset==0||strength<=0.){"+
+        "vec3 toe=650.*pow(scene+.0075,vec3(1./3.));"+
+        "vec3 high=150.*log(max(scene,vec3(.328)))+619.;"+
+        "return (mix(toe,high,step(vec3(.328),scene))-64.)/876.;}"+
+        // Creative LUTs expect display RGB. Compress highlights before the OETF.
+        "vec3 rgb=mat3(1.660491,-.124550,-.018151,-.587641,1.132900,-.100579,-.072850,-.008349,1.118730)*scene;"+
+        "float peak=max(max(rgb.r,rgb.g),rgb.b);"+
+        "if(peak>.65)rgb*=(1.-.1225/(peak-.3))/peak;"+
+        "rgb=max(rgb,vec3(0.));"+
+        "return mix(4.5*rgb,1.099*pow(rgb,vec3(.45))-.099,step(vec3(.018),rgb));}";
     static final String YUV=
         "uniform highp __samplerExternal2DY2YEXT tex;uniform int fullRange;"+
         "vec3 cameraRGB(){vec3 v=texture(tex,u).rgb;"+
@@ -72,7 +82,7 @@ final class Pipeline {
                 src="#version 300 es\n#extension "+extension+" : require\n"+
                     src.substring(src.indexOf("precision highp"))
                     .replace("varying highp vec2 u; uniform samplerExternalOES tex;","in highp vec2 u;out highp vec4 pixel;"+camera+HLG)
-                    .replace("texture2D(tex,u).rgb","fromHLG(cameraRGB())")
+                    .replace("texture2D(tex,u).rgb","fromHLG(cameraRGB(),look,amount)")
                     .replace("texture2D(","texture(").replace("gl_FragColor","pixel");
             }
         }
@@ -107,7 +117,7 @@ final class Pipeline {
           "vec3 lin=mix(v/4.5,pow((v+.099)/1.099,vec3(1./.45)),step(vec3(.081),v));"+
           "c=.08+.82*log2(1.+15.*lin)/4.;}"+
           "if(flatMode>0.5)c=mix(vec3(dot(c,weights)),c,.78)*.84+.08;"+
-          "if(look>0){vec3 p=clamp(c,0.,1.)*32.;float slice=floor(p.b);"+
+          "if(look>0&&amount>0.){vec3 p=clamp(c,0.,1.)*32.;float slice=floor(p.b);"+
           "vec2 xy=vec2(p.r+slice*33.+.5,p.g+float(look)*33.+.5)/vec2(1089.,rows);"+
           "vec3 a=texture2D(atlas,xy).rgb;vec3 b=texture2D(atlas,xy+vec2(1./33.,0.)).rgb;"+
           "c=mix(c,mix(a,b,fract(p.b)),amount);}"+
@@ -138,7 +148,9 @@ final class Pipeline {
         glActiveTexture(GL_TEXTURE1);glGenTextures(1,v,0);glBindTexture(GL_TEXTURE_2D,v[0]);
         for(int param:new int[]{GL_TEXTURE_MIN_FILTER,GL_TEXTURE_MAG_FILTER})glTexParameteri(GL_TEXTURE_2D,param,GL_LINEAR);
         for(int param:new int[]{GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T})glTexParameteri(GL_TEXTURE_2D,param,GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,Looks.WIDTH,Looks.HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,Looks.atlas());
+        if(ten)glTexImage2D(GL_TEXTURE_2D,0,GLES30.GL_RGB10_A2,Looks.WIDTH,Looks.HEIGHT,
+            0,GL_RGBA,GLES30.GL_UNSIGNED_INT_2_10_10_10_REV,Looks.atlas10());
+        else glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,Looks.WIDTH,Looks.HEIGHT,0,GL_RGBA,GL_UNSIGNED_BYTE,Looks.atlas());
         glUniform1i(glGetUniformLocation(program,"atlas"),1);
         glUniform1f(glGetUniformLocation(program,"rows"),Looks.HEIGHT);
         glActiveTexture(GL_TEXTURE0);

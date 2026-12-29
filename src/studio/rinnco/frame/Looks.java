@@ -13,6 +13,9 @@ final class Looks {
     static int channel(float x){return Math.round(255*clamp(x));}
 
     static int grade(int k,float r,float g,float b){
+        return grade(k,r,g,b,false);
+    }
+    private static int grade(int k,float r,float g,float b,boolean ten){
         float l=.2126f*r+.7152f*g+.0722f*b;
         float mid=4*l*(1-l), dark=(1-l)*(1-l), light=l*l;
         float y=l,s=1,cr=0,cg=0,cb=0;
@@ -52,16 +55,44 @@ final class Looks {
                 y=1.05f*l-.034f;s=.1f+.79f*soft((Math.max(r-Math.max(g,b),Math.min(g,b)-r)-.02f)*3.5f);
                 cb=.029f*mid;break;
         }
-        return channel(y+(r-l)*s+cr)<<16 | channel(y+(g-l)*s+cg)<<8 | channel(y+(b-l)*s+cb);
+        if(k!=0){
+            // Preserve a neutral black and ease stylized tints out of specular whites.
+            float tint=soft(l/.13f)*soft((1-l)/.17f);
+            float skin=soft((r-g)*9)*soft((g-b)*12)*mid;
+            if(k!=5&&k!=8&&k!=9&&k!=11&&k!=12){
+                tint*=1-.56f*skin;
+                s=mix(s,1,.35f*skin);
+            }
+            cr*=tint;cg*=tint;cb*=tint;
+            y=mix(l,y,soft(l/.16f)*soft((1-l)/.19f));
+            // Reduce chroma as a unit at gamut boundaries to preserve hue.
+            float top=Math.max(r,Math.max(g,b))-l;
+            float bottom=l-Math.min(r,Math.min(g,b));
+            if(top>0)s=Math.min(s,(1-y-Math.max(cr,Math.max(cg,cb)))/top);
+            if(bottom>0)s=Math.min(s,(y+Math.min(cr,Math.min(cg,cb)))/bottom);
+            s=Math.max(0,s);
+        }
+        float red=y+(r-l)*s+cr,green=y+(g-l)*s+cg,blue=y+(b-l)*s+cb;
+        if(ten)return Math.round(1023*clamp(red)) | Math.round(1023*clamp(green))<<10
+            | Math.round(1023*clamp(blue))<<20 | 3<<30;
+        return channel(red)<<16 | channel(green)<<8 | channel(blue);
     }
 
     private static class Cache {
-        static final ByteBuffer table=generate().asReadOnlyBuffer();
+        static final ByteBuffer table=generate(false).asReadOnlyBuffer();
     }
     static ByteBuffer atlas(){return Cache.table.duplicate();}
-    private static ByteBuffer generate(){
+    private static class Cache10 {
+        static final ByteBuffer table=generate(true).asReadOnlyBuffer();
+    }
+    static ByteBuffer atlas10(){return Cache10.table.duplicate().order(java.nio.ByteOrder.nativeOrder());}
+    private static ByteBuffer generate(boolean ten){
         ByteBuffer data=ByteBuffer.allocateDirect(WIDTH*HEIGHT*4);
         for(int k=0;k<names.length;k++)for(int g=0;g<N;g++)for(int b=0;b<N;b++)for(int r=0;r<N;r++){
+            if(ten){
+                data.order(java.nio.ByteOrder.nativeOrder()).putInt(grade(k,r/32f,g/32f,b/32f,true));
+                continue;
+            }
             int rgb=grade(k,r/32f,g/32f,b/32f);
             data.put((byte)(rgb>>16)).put((byte)(rgb>>8)).put((byte)rgb).put((byte)255);
         }

@@ -1,6 +1,6 @@
 package studio.rinnco.frame;
 
-// N.FRAME's independent log transfer function, applied to each linear RGB channel.
+// Eight-bit fallback: independent log transfer function, applied to each linear RGB channel.
 final class Grade {
     static final int STANDARD=0, FLAT=1, LOG=2;
     static final String[] names={"Standard","Flat","N-Log"};

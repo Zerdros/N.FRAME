@@ -2,7 +2,7 @@ package studio.rinnco.frame;
 
 // The UI owns mutations. Worker callbacks carry the revision that produced them.
 final class SwitchPlan {
-    static final int DELAY=220;
+    static final int DELAY=195;
     volatile int revision;
     boolean pending;
     int request(){pending=true;return ++revision;}

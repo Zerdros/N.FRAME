@@ -41,7 +41,7 @@ final class HardwareVideo {
     }
     HardwareVideo(Runnable error){this.error=error;}
 
-    Surface prepare(FileDescriptor output,int rotation,boolean sound,int fps,Crop crop)throws IOException{
+    Surface prepare(FileDescriptor output,int rotation,boolean sound,int fps,Crop crop,boolean logOutput)throws IOException{
         MediaFormat f=createVideoFormat(MIMETYPE_VIDEO_HEVC,crop.w,crop.h);
         f.setInteger(KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(KEY_PROFILE,HEVCProfileMain10);
@@ -49,9 +49,9 @@ final class HardwareVideo {
         f.setInteger(KEY_BIT_RATE,VideoMode.bitrate(fps));
         f.setInteger(KEY_I_FRAME_INTERVAL,1);
         f.setInteger(KEY_MAX_B_FRAMES,0);
-        f.setInteger(KEY_COLOR_STANDARD,COLOR_STANDARD_BT709);
+        f.setInteger(KEY_COLOR_STANDARD,logOutput?COLOR_STANDARD_BT2020:COLOR_STANDARD_BT709);
         f.setInteger(KEY_COLOR_RANGE,COLOR_RANGE_LIMITED);
-        // Custom N-Log is already baked into RGB. Do not tag this as HLG.
+        // Android has no Nikon transfer tag. Require manual log interpretation in post.
         f.setInteger(KEY_COLOR_TRANSFER,COLOR_TRANSFER_SDR_VIDEO);
         Surface surface=null;
         for(String name:TenBit.encoders(fps,crop)){

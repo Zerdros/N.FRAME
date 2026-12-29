@@ -22,6 +22,14 @@ class ColorCheck {
             }
             assert distinct.add(fingerprint);
         }
+        ByteBuffer ten=Looks.atlas10();
+        assert ten.remaining()==table.remaining();
+        for(int i=0;i<33;i++){
+            int pos=4*(i*1089+i*33+i);
+            int packed=ten.getInt(pos);
+            for(int shift=0;shift<=20;shift+=10)
+                assert ((packed>>>shift)&1023)==Math.round(1023*i/32f);
+        }
         ByteBuffer other=Looks.atlas();
         assert table.isReadOnly() && other.isReadOnly();
         other.position(10);
