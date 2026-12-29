@@ -168,6 +168,7 @@ final class HardwareVideo {
     }
     // Called on the file executor after the EGL output has been detached.
     boolean finish(){
+        end();
         boolean ok=false;
         try{
             if(videoThread!=null)videoThread.join();

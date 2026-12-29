@@ -22,9 +22,58 @@ final class Engine {
     final boolean front,ten,landscape;
     volatile String[] problems;
     volatile Range<Integer> requested;
-    volatile Range<Integer> sixty;
-    final Crop crop;
-    final int width,fps,displayAngle,profile,correction;
+    volatile Crop crop;
+    volatile int fps;
+    final Surface output;
+    volatile int revision;
+    int mode;
+    boolean current(int ticket){return !closed&&ui.engine==this&&ticket==ui.changes.revision;}
+    boolean reusable(){
+        return ready&&!closed&&front==ui.front&&width==ui.width&&profile==ui.profile&&ten==ui.ten
+            &&correction==ui.correction&&(!ten||fps==ui.fps);
+    }
+    String[] check(int targetMode,Crop target){
+        String key=CameraScreen.configKey(front,width,targetMode);
+        return ui.capabilities.computeIfAbsent(key,k->{
+            String[] errors=new String[3];
+            for(int i=0;i<3;i++)errors[i]=TenBit.problem(info,VideoMode.rates[i],width,target);
+            return errors;
+        });
+    }
+    boolean validateRate(int ticket,int rate,int targetMode,Crop target){
+        if(!ten)return true;
+        problems=check(targetMode,target);
+        int valid=SwitchPlan.supported(rate,problems);
+        if(valid==rate)return true;
+        if(valid==0){stage="Нет доступной частоты · "+Arrays.toString(problems);fail();}
+        else ui.runOnUiThread(()->ui.fallback(this,ticket,valid));
+        return false;
+    }
+    void switchTo(int targetMode,int rate,int ticket){
+        worker.post(()->{
+            if(!current(ticket)){if(closed)rebuild(ticket);return;}
+            revision=ticket;
+            Crop target=new Crop(width,targetMode);
+            if(!validateRate(ticket,rate,targetMode,target))return;
+            boolean rateChanged=fps!=rate;
+            mode=targetMode;crop=target;
+            ready=false;worker.removeCallbacks(openTimeout);worker.postDelayed(openTimeout,8000);
+            if(rateChanged){
+                switching=true;
+                requested=TenBit.previewTarget(info,rate);fps=rate;
+                ui.camera.post(()->{
+                    if(!current(ticket))return;
+                    apply();
+                    worker.post(()->{if(current(ticket))switching=false;});
+                });
+            }
+        });
+    }
+    volatile boolean switching;
+    void rebuild(int ticket){
+        ui.runOnUiThread(()->{if(ui.engine==this&&ui.changes.revision==ticket){ui.retire();ui.open();}});
+    }
+    final int width,displayAngle,profile,correction;
     volatile String stage="Камера";
     volatile boolean awaitingCurve,confirmed;
     volatile int drain;
@@ -72,9 +121,11 @@ final class Engine {
     volatile CameraCaptureSession session;
     CameraCharacteristics info;
     volatile boolean closed;
-    boolean ready,started;
+    volatile boolean ready;
+    boolean started;
     final Runnable openTimeout=()->{if(!ready&&!closed)fail();};
     HardwareVideo hardware;
+    long recordingId;
     MediaRecorder recorder;
     ParcelFileDescriptor fd;
     Uri pending;
@@ -113,16 +164,18 @@ final class Engine {
         this.ui=ui;profile=ui.profile;ten=ui.ten;this.w=w;this.h=h;worker=ui.worker;resolver=ui.getContentResolver();
         width=ui.width;crop=new Crop(width,ui.mode);landscape=ui.land;front=ui.front;fps=ui.fps;
         correction=ui.correction;displayAngle=ui.getDisplay().getRotation()*90;
-        worker.post(()->open(out));
+        output=out;revision=ui.changes.revision;mode=ui.mode;
     }
     void fail(){
         if(Looper.myLooper()!=worker.getLooper()){worker.post(this::fail);return;}
         if(closed)return;
         if(started)warning="Сбой камеры";
         close();
-        ui.runOnUiThread(()->{if(ui.engine==this)ui.error(stage);});
+        int ticket=revision;
+        ui.runOnUiThread(()->{if(ui.engine==this&&ui.changes.revision==ticket)ui.error(stage);});
     }
     void open(Surface out){
+        if(!current(revision))return;
         try{
             CameraManager manager=ui.getSystemService(CameraManager.class);
             String id=null;
@@ -134,22 +187,12 @@ final class Engine {
             }
             if(id==null){fail();return;}
             rotation=VideoMode.orientation(info.get(SENSOR_ORIENTATION),displayAngle,front,landscape,correction);
-            requested=TenBit.target(info,fps);
+            requested=ten?TenBit.target(info,fps):TenBit.previewTarget(info,fps);
             if(ten){
-                String[] checks=new String[VideoMode.rates.length];
-                int selected=-1;
-                for(int i=0;i<checks.length;i++){
-                    int rate=VideoMode.rates[i];
-                    checks[i]=TenBit.problem(info,rate,width,crop);
-                    if(rate==fps)selected=i;
-                }
-                sixty=TenBit.target(info,60);
-                problems=checks;
-                stage=selected<0?"Частота":fps+" FPS · "+checks[selected];
-                if(profile!=Grade.LOG||selected<0||checks[selected]!=null){
-                    fail();return;
-                }
+                if(!validateRate(revision,fps,mode,crop))return;
+                if(profile!=Grade.LOG){fail();return;}
             }
+            if(!current(revision))return;
             stage=ten?"10-битный OpenGL":"OpenGL";
             pipe.open(out,width,ten);
             pipe.flat=profile==Grade.FLAT;
@@ -166,25 +209,27 @@ final class Engine {
                     }
                     pipe.zebra=ui.zebra;pipe.economy=ui.economy;
                     stage=ten?"Кадр HLG10 или вывод GPU":"Вывод GPU";
-                    long before=pipe.lastStamp;
+                    long before=pipe.lastStamp,texture=pipe.previousTexture;
                     pipe.frame(crop,rotation,w,h,ui.look,ui.amount,ui.monitor);
                     if(started&&pipe.lastStamp!=before)lastFrameMs=SystemClock.elapsedRealtime();
-                    if(!ready){
+                    if(!ready&&!switching&&pipe.previousTexture!=texture){
+                        int ticket=revision;
                         ready=true;worker.removeCallbacks(openTimeout);
-                        ui.runOnUiThread(()->{if(ui.engine==this)ui.ready();});
+                        ui.runOnUiThread(()->{if(current(ticket))ui.ready();});
                     }
                 }catch(Exception e){fail();}
             },worker);
             stage=ten?"Поток камеры HLG10":"Поток камеры";
             CameraDevice.StateCallback state=new CameraDevice.StateCallback(){
+                public void onClosed(CameraDevice d){ui.gate.release(Engine.this);}
                 public void onOpened(CameraDevice d){
-                    if(closed){d.close();return;}
+                    if(closed||ui.engine!=Engine.this){d.close();return;}
                     device=d;
                     try{
                         CameraCaptureSession.StateCallback callback=new CameraCaptureSession.StateCallback(){
                             public void onConfigureFailed(CameraCaptureSession s){s.close();fail();}
                             public void onConfigured(CameraCaptureSession s){
-                                if(closed){s.close();return;}
+                                if(closed||ui.engine!=Engine.this){s.close();return;}
                                 session=s;apply();if(awaitingCurve)ui.camera.postDelayed(Engine.this::softwareFallback,1800);
                             }
                         };
@@ -204,16 +249,16 @@ final class Engine {
                 public void onError(CameraDevice d,int n){d.close();fail();}
             };
             String selected=id;
-            ui.camera.post(()->{
-                if(closed)return;
+            ui.camera.post(()->ui.gate.acquire(this,()->{
+                if(!current(revision)){ui.gate.release(this);return;}
                 try{manager.openCamera(selected,state,ui.camera);}
-                catch(Exception e){fail();}
-            });
+                catch(Exception e){ui.gate.release(this);fail();}
+            }));
             worker.postDelayed(openTimeout,8000);
         }catch(Exception e){fail();}
     }
     void apply(){
-        if(closed||session==null)return;
+        if(closed||session==null||ui.engine!=this)return;
         try{
             CaptureRequest.Builder b=device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             b.addTarget(pipe.input);
@@ -233,7 +278,7 @@ final class Engine {
             if(ui.iso>0 && info.get(SENSOR_INFO_SENSITIVITY_RANGE)!=null){
                 b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
                 b.set(CaptureRequest.SENSOR_SENSITIVITY,info.get(SENSOR_INFO_SENSITIVITY_RANGE).clamp(ui.iso));
-                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,1000000000L/Math.max(fps,ui.shutter));
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,1000000000L/SwitchPlan.effective(ui.shutter,fps));
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION,1000000000L/fps);
             }
             if(awaitingCurve||confirmed){
@@ -308,7 +353,8 @@ final class Engine {
             pending=create(true);
             fd=resolver.openFileDescriptor(pending,"rw");
             if(ten){
-                hardware=new HardwareVideo(()->worker.post(()->{if(hardware!=null)interrupt("Сбой кодировщика");}));
+                long id=++recordingId;
+                hardware=new HardwareVideo(()->worker.post(()->{if(id==recordingId&&hardware!=null)interrupt("Сбой кодировщика");}));
                 sink=hardware.prepare(fd.getFileDescriptor(),angle,sound,fps,crop);
                 pipe.attach(sink);
                 pipe.originNs=hardware.start();
@@ -356,23 +402,29 @@ final class Engine {
         Uri uri=pending;pending=null;
         ParcelFileDescriptor file=fd;fd=null;
         boolean active=started;started=false;
-        if(hw!=null)hw.end();
+        final int fps=this.fps;
+        final Crop crop=this.crop;
+        final boolean autoRate=requested==null&&ui.iso==0;
         ui.files.execute(()->{
-            boolean ok=false;
+            boolean ok=false,timedOut=false;
             String note=null;
             try{
-                if(hw!=null)ok=hw.finish();
-                if(avc!=null && active){avc.stop();ok=true;}
-            }catch(RuntimeException ignored){}
-            finally{
-                if(avc!=null)try{avc.release();}catch(RuntimeException ignored){}
-                if(surface!=null)surface.release();
-            }
+                ok=CodecStop.finish(()->{
+                    try{
+                        if(hw!=null)return hw.finish();
+                        if(avc!=null&&active){avc.stop();return true;}
+                        return false;
+                    }finally{
+                        if(avc!=null)try{avc.release();}catch(RuntimeException ignored){}
+                        if(surface!=null)surface.release();
+                    }
+                },6000);
+            }catch(java.util.concurrent.TimeoutException timeout){timedOut=true;}
             try{
                 if(ok && file!=null){
                     TenBit.Result result=TenBit.inspect(file.getFileDescriptor(),fps,floor,crop);
                     if(ten)videoName=videoName.replace("PENDING",result.main10?"10BIT":"CHECK");
-                    note=result.note(ten)+(floor==fps?" · цель "+fps:" · диапазон "+floor+"–"+fps);
+                    note=result.note(ten)+(autoRate?" · авто FPS":floor==fps?" · цель "+fps:" · диапазон "+floor+"–"+fps);
                     if(result.complete)note+=CaptureGuard.audioWarning(audioExpected,result.audioTrack,result.videoUs,result.audioUs);
                     if(hw!=null && hw.interrupted())note="Запись прервана · "+note;
                 }
@@ -383,7 +435,8 @@ final class Engine {
             finally{
                 if(file!=null)try{file.close();}catch(IOException ignored){}
             }
-            if(!ok)note=reason!=null?reason:"Видео не сохранено";
+            if(timedOut)note="Тайм-аут кодировщика · видео не сохранено";
+            else if(!ok)note=reason!=null?reason:"Видео не сохранено";
             else if(reason!=null)note=reason+" · "+note;
             publish(uri,ok,note);
         });
@@ -393,8 +446,10 @@ final class Engine {
         closed=true;worker.removeCallbacks(openTimeout);
         if(recorder!=null||hardware!=null)stop();
         ui.camera.post(()->{
-            if(session!=null)session.close();
-            if(device!=null)device.close();
+            try{if(session!=null)session.close();}catch(RuntimeException ignored){}
+            try{if(device!=null)device.close();}catch(RuntimeException ignored){}
+            // Some drivers omit onClosed after a failed open.
+            if(ui.gate.owner==this)ui.camera.postDelayed(()->ui.gate.release(this),2500);
         });
         pipe.close();
     }

@@ -1,30 +1,89 @@
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index 68f01c0..e65a0ea 100644
+index 8ac3b52..a238bcf 100644
 --- a/AndroidManifest.xml
 +++ b/AndroidManifest.xml
 @@ -1 +1 @@
--<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame" android:versionCode="15" android:versionName="0.13">
-+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame.lab" android:versionCode="15" android:versionName="0.13-lab">
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame" android:versionCode="16" android:versionName="0.14">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.rinnco.frame.lab" android:versionCode="16" android:versionName="0.14-lab">
 @@ -7,2 +7,2 @@
 -    <application android:label="N.FRAME" android:icon="@drawable/lens" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
 -        <activity android:name=".CameraScreen" android:screenOrientation="portrait" android:exported="true">
 +    <application android:label="N.FRAME LAB" android:icon="@drawable/lens" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
 +        <activity android:name="studio.rinnco.frame.CameraScreen" android:screenOrientation="portrait" android:exported="true">
 diff --git a/src/studio/rinnco/frame/CameraScreen.java b/src/studio/rinnco/frame/CameraScreen.java
-index 8f38c88..e7c4318 100644
+index f261d4b..7e9d7be 100644
 --- a/src/studio/rinnco/frame/CameraScreen.java
 +++ b/src/studio/rinnco/frame/CameraScreen.java
-@@ -110 +110 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -124 +124 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -        header=row(panel,land?42:46);header.setPadding(dp(6),0,dp(4),0);add(header,logo());timer=text("● 00:00:00",15,RED);add(header,timer);
 +        header=row(panel,land?42:46);header.setPadding(dp(6),0,dp(4),0);labKey=text(Diagnostics.exists()?"TXT":"TEST",16,RED);labKey.setBackground(pill(0xff242426,24));labKey.setOnClickListener(v->lab());add(header,labKey);timer=text("● 00:00:00",15,RED);add(header,timer);
-@@ -184,0 +185 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -198,0 +199,2 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++            if(stress){endStress("manual");return;}
 +            if(testing){abortLab("manual");return;}
-@@ -373,0 +375,93 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -255 +257 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-        if(next==fps){toast("Доступно только "+fps+" FPS");return;}
++        if(next==fps){if(stress)return;toast("Доступно только "+fps+" FPS");return;}
+@@ -396,0 +399,150 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++    private boolean stress,waiting;
++    private int burst,taps,stressOpens,passed,errors,oldWidth,oldMode,oldFps;
++    private long lastTap;
++    private final Runnable stressTick=this::stepStress;
++    private final Runnable stressTimeout=()->{if(stress)endStress("timeout");};
++    private void confirmStress(){
++        new AlertDialog.Builder(this).setTitle("Проверка переключений")
++            .setMessage("12 серий по 19 нажатий с интервалами 50, 100 и 150 мс. Текущий профиль, без записи. В TXT попадут модель, CPU, память, нагрев, параметры, ошибки и задержки. STOP завершает тест. Отправка вручную.")
++            .setNegativeButton("Отмена",null).setPositiveButton("Запустить",(d,i)->{
++                if(!resumed||busy||rec||!live||engine==null||Diagnostics.exists()){toast("Дождись предпросмотра");return;}
++                Diagnostics.begin(this);oldWidth=width;oldMode=mode;oldFps=fps;
++                stress=busy=true;waiting=false;burst=taps=stressOpens=passed=errors=0;
++                labKey.setText("STOP");
++                Diagnostics.event("switch_test ten="+ten+" profile="+profile+" front="+front+" lut="+look);
++                stepStress();
++            }).show();
++    }
++    private void stepStress(){
++        if(!stress)return;
++        if(!resumed||hot()){endStress("background_or_thermal");return;}
++        int gap=50*(1+burst/4),kind=burst%4;
++        if(kind==3)kind=taps%3;
++        lastTap=SystemClock.elapsedRealtime();
++        if(kind==0)nextFps();
++        else if(kind==1)format(width==1920?3840:1920,fps,mode);
++        else format(width,fps,(mode+1)%Crop.names.length);
++        Diagnostics.event("burst="+burst+" tap="+taps+" gap_ms="+gap+" request="+width+"/"+fps+"/"+mode);
++        timer.setText("TEST "+(burst+1)+"/12");
++        if(++taps<19){main.postDelayed(stressTick,gap);return;}
++        waiting=true;
++        main.postDelayed(stressTimeout,12000);
++        if(!changes.pending&&live)stressResult(true,"unchanged");
++        else if(!changes.pending&&retry)stressResult(false,"unavailable");
++    }
++    private void stressResult(boolean ok,String note){
++        if(!stress||!waiting)return;
++        waiting=false;main.removeCallbacks(stressTimeout);
++        if(ok)ok=engine!=null&&engine.width==width&&engine.mode==mode&&engine.fps==fps;
++        if(ok)passed++;else errors++;
++        String applied=engine==null?"none":engine.width+"/"+engine.fps+"/"+engine.mode+" ae="+engine.requested;
++        Diagnostics.event("burst="+burst+" ok="+ok+" result="+note+" settled_ms="+
++            (SystemClock.elapsedRealtime()-lastTap)+" engine="+applied+" engines_total="+stressOpens);
++        if(++burst==12){endStress(errors==0?"complete":"errors");return;}
++        taps=0;main.postDelayed(stressTick,450);
++    }
++    private void endStress(String why){
++        stress=waiting=busy=false;
++        main.removeCallbacks(stressTick);main.removeCallbacks(stressTimeout);
++        Diagnostics.event("switch_summary passed="+passed+" errors="+errors+" engines="+stressOpens);
++        Diagnostics.stop(Diagnostics.active,why);
++        timer.setText("● 00:00:00");labKey.setText("TXT");
++        width=oldWidth;mode=oldMode;fps=oldFps;
++        if(resumed){restart();lab();}else refresh();
++    }
 +    private boolean testing,aborted,stageStarted;
 +    private int completed;
 +    private boolean saved30;
 +    private TextView labKey;
 +    private void lab(){
++        if(stress){endStress("manual");return;}
 +        if(testing){abortLab("manual");return;}
 +        if(busy||rec)return;
 +        if(!Diagnostics.exists()&&!allowed(CAMERA)){toast("Разреши доступ к камере");return;}
@@ -41,7 +100,9 @@ index 8f38c88..e7c4318 100644
 +                    .setNegativeButton("Отмена",null).show());
 +        }else{
 +            b.setMessage("Два ролика по 60 секунд · 30 и 60 FPS. N-Log, LUT Tokyo ’98 в файле, без звука. Видео сохраняется в галерее, потребуется около 1 ГБ. В TXT попадут модель, CPU приложения, память, состояние нагрева, температура батареи и интервалы кадров. Без видео и личных идентификаторов. STOP завершает тест.")
++                .setNeutralButton("Переключения",(d,i)->confirmStress())
 +                .setPositiveButton("Начать",(d,i)->{
++                    if(!resumed||busy||rec)return;
 +                    Diagnostics.begin(this);completed=0;saved30=false;testing=true;aborted=false;labKey.setText("STOP");
 +                    runStage(30);
 +                });
@@ -113,9 +174,9 @@ index 8f38c88..e7c4318 100644
 +            });
 +        });
 +    }
-@@ -374,0 +469 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
-+        if(testing)return;
-@@ -490 +585,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -397,0 +550 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++        if(testing||stress)return;
+@@ -513 +666,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -    void recording(){rec=true;busy=false;start=SystemClock.elapsedRealtime();take.invalidate();tick();}
 +    void recording(){
 +        if(testing){
@@ -123,24 +184,29 @@ index 8f38c88..e7c4318 100644
 +            timer.postDelayed(timedStop,aborted?1:60000);
 +        }
 +        rec=true;busy=false;start=SystemClock.elapsedRealtime();take.invalidate();tick();}
-@@ -492,0 +593 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -515,0 +674 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +        if(testing&&hot())abortLab("thermal");
-@@ -506,0 +608 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -529,0 +689 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 +            if(testing){advance("saved="+(u!=null)+" "+note);return;}
-@@ -523,0 +626,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -542,0 +703,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++        if(stress){stressResult(true,"ready");return;}
 +        if(testing){
 +            if(stageStarted)return;
 +            if(aborted||hot()){aborted=true;Diagnostics.event("aborted before start or thermal limit");finishLab();return;}
 +            stageStarted=true;lock();Engine current=engine;worker.post(()->current.start(false));return;
 +        }
-@@ -527 +634,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
--    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
-+    void error(String stage){live=false;
+@@ -546 +712,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-    void error(String stage){live=false;retry=true;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
++    void error(String stage){live=false;retry=true;
++        if(stress){Diagnostics.event("switch_error="+stage);stressResult(false,stage);return;}
 +        if(testing){
 +            Diagnostics.event("camera_error="+stage);
 +            if(!stageStarted){advance("unavailable "+stage);return;}
 +        }message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
-@@ -538 +649,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -563 +734 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-            if(old!=null&&old.reusable()){
++            if(!testing&&old!=null&&old.reusable()){
+@@ -573 +744,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -        if(!allowed(CAMERA)){message.setText("Разрешить доступ к камере");return;}
 +        if(!allowed(CAMERA)){
 +            message.setText("Разрешить доступ к камере");
@@ -148,21 +214,29 @@ index 8f38c88..e7c4318 100644
 +                Diagnostics.stop(Diagnostics.active,"permission");labKey.setText("TXT");}
 +            return;
 +        }
-@@ -548 +664,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -576,0 +753 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
++            if(stress){stressOpens++;Diagnostics.event("engine_open "+width+"/"+fps+"/"+mode);}
+@@ -584 +761,3 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+-        toast("Доступная частота: "+rate+" FPS");
++        if(testing){error("Недоступно "+fps+" FPS");return;}
++        if(stress)Diagnostics.event("fallback requested="+fps+" actual="+rate);
++        else toast("Доступная частота: "+rate+" FPS");
+@@ -591 +770,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -    public void surfaceDestroyed(SurfaceHolder holder){shutdown();}
 +    public void surfaceDestroyed(SurfaceHolder holder){
 +        if(testing&&stageStarted){aborted=true;Diagnostics.event("surface_lost");}
 +        shutdown();
 +    }
-@@ -550 +669,4 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
+@@ -593 +775,5 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
 -    @Override protected void onPause(){orientation.disable();resumed=false;shutdown();super.onPause();}
 +    @Override protected void onPause(){orientation.disable();resumed=false;
++        if(stress)endStress("background");
 +        if(testing){aborted=true;Diagnostics.event("background");timer.removeCallbacks(timedStop);
 +            testing=false;Diagnostics.stop(Diagnostics.active,"background");labKey.setText("TXT");busy=stageStarted;}
 +        shutdown();super.onPause();}
 diff --git a/src/studio/rinnco/frame/Diagnostics.java b/src/studio/rinnco/frame/Diagnostics.java
 new file mode 100644
-index 0000000..153c894
+index 0000000..36ada20
 --- /dev/null
 +++ b/src/studio/rinnco/frame/Diagnostics.java
 @@ -0,0 +1,61 @@
@@ -183,7 +257,7 @@ index 0000000..153c894
 +    volatile int frames,submitted;
 +    private Diagnostics(Context app){
 +        this.app=app;
-+        log.add(0,"N.FRAME LAB 0.13 / "+Build.MANUFACTURER+" "+Build.MODEL+" API="+Build.VERSION.SDK_INT+
++        log.add(0,"N.FRAME LAB 0.14 / "+Build.MANUFACTURER+" "+Build.MODEL+" API="+Build.VERSION.SDK_INT+
 +            " SoC="+Build.SOC_MODEL+" cores="+Runtime.getRuntime().availableProcessors());
 +        log.add(0,"CPU is app process time (100% = one core). thermal=Android status 0..6. Battery temperature is not CPU temperature.");
 +    }
@@ -228,11 +302,10 @@ index 0000000..153c894
 +    static synchronized String report(){return last==null?null:last.log.report();}
 +}
 diff --git a/src/studio/rinnco/frame/Engine.java b/src/studio/rinnco/frame/Engine.java
-index e0c7790..fc78c7e 100644
+index 14cdcce..8124a01 100644
 --- a/src/studio/rinnco/frame/Engine.java
 +++ b/src/studio/rinnco/frame/Engine.java
-@@ -147 +147,8 @@ final class Engine {
--                problems=checks;
+@@ -192,0 +193,8 @@ final class Engine {
 +                try{
 +                    StreamConfigurationMap map=info.get(SCALER_STREAM_CONFIGURATION_MAP);
 +                    android.util.Size size=new android.util.Size(width,width*9/16);
@@ -240,29 +313,34 @@ index e0c7790..fc78c7e 100644
 +                        " requested="+requested+" min_frame_ns="+map.getOutputMinFrameDuration(SurfaceTexture.class,size)+
 +                        " hevc60="+TenBit.encoders(60,crop));
 +                }catch(RuntimeException ignored){Diagnostics.event("stream_info_unavailable");}
-+                problems=checks;Diagnostics.event("capability_24_30_60 null=eligible "+Arrays.toString(checks));
-@@ -346,0 +354 @@ final class Engine {
++                Diagnostics.event("capability_24_30_60 null=eligible "+Arrays.toString(problems));
+@@ -224 +232 @@ final class Engine {
+-                public void onClosed(CameraDevice d){ui.gate.release(Engine.this);}
++                public void onClosed(CameraDevice d){Diagnostics.event("camera_closed revision="+revision);ui.gate.release(Engine.this);}
+@@ -225,0 +234 @@ final class Engine {
++                    Diagnostics.event("camera_opened revision="+revision);
+@@ -392,0 +402 @@ final class Engine {
 +        Diagnostics.event("stop");
-@@ -374,0 +383,5 @@ final class Engine {
+@@ -426,0 +437,5 @@ final class Engine {
 +                    Cadence c=result.cadence;
 +                    Diagnostics.event("target_met="+(result.complete&&result.main10&&c.count>=fps*5&&c.targetMet()&&!c.warn())+" duration_us="+result.videoUs);
 +                    Diagnostics.event("inspect target="+fps+" min_fps="+floor+" complete="+result.complete+" main10="+result.main10+
 +                        " frames="+c.count+" average="+c.average()+" gaps="+c.gaps+" estimated_shortfall_vs_target="+c.shortfall()+
 +                        " max_interval_us="+c.longest+" duplicate_pts="+c.repeated+" reversed="+c.backwards);
 diff --git a/src/studio/rinnco/frame/HardwareVideo.java b/src/studio/rinnco/frame/HardwareVideo.java
-index 75a8046..ffc267d 100644
+index dfab60f..7870992 100644
 --- a/src/studio/rinnco/frame/HardwareVideo.java
 +++ b/src/studio/rinnco/frame/HardwareVideo.java
 @@ -63 +63 @@ final class HardwareVideo {
 -                video=candidate;
 +                video=candidate;Diagnostics.event("encoder="+name);
 diff --git a/src/studio/rinnco/frame/Pipeline.java b/src/studio/rinnco/frame/Pipeline.java
-index 34ad621..d1f4537 100644
+index fee685b..8a78b05 100644
 --- a/src/studio/rinnco/frame/Pipeline.java
 +++ b/src/studio/rinnco/frame/Pipeline.java
-@@ -178,0 +179 @@ final class Pipeline {
+@@ -179,0 +180 @@ final class Pipeline {
 +        Diagnostics diag=Diagnostics.active;if(diag!=null)diag.frames++;
-@@ -199,0 +201 @@ final class Pipeline {
+@@ -201,0 +203 @@ final class Pipeline {
 +            if(diag!=null)diag.submitted++;
 diff --git a/src/studio/rinnco/frame/SessionLog.java b/src/studio/rinnco/frame/SessionLog.java
 new file mode 100644

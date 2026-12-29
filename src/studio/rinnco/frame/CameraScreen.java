@@ -36,7 +36,14 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     Handler camera;
     final java.util.concurrent.ExecutorService files=java.util.concurrent.Executors.newSingleThreadExecutor(
         r->new Thread(r,"Media files"));
-    Engine engine;
+    volatile Engine engine;
+    final SwitchPlan changes=new SwitchPlan();
+    final SwitchPlan.Gate gate=new SwitchPlan.Gate();
+    final Handler main=new Handler(Looper.getMainLooper());
+    final Map<String,String[]> capabilities=new java.util.concurrent.ConcurrentHashMap<>();
+    static String configKey(boolean front,int width,int mode){return front+"/"+width+"/"+mode;}
+    boolean retry,sized;
+    final Map<LinearLayout,Integer> positions=new IdentityHashMap<>();
     volatile int iso,shutter=48,look;
     volatile float zoom=1,focus=-1,amount=.7f;
     volatile boolean monitor=true,wb;
@@ -62,7 +69,14 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         t.setTextSize(size);t.setTypeface(Typeface.MONOSPACE);return t;
     }
     TextView key(LinearLayout l,String s,int color,Runnable r){
-        TextView t=text(s,12,color);t.setOnClickListener(v->{if(!busy&&!rec)r.run();else toast(rec?"Сначала останови запись":"Дождись сохранения");});add(l,t);return t;
+        int pos=positions.getOrDefault(l,l.getChildCount());
+        TextView t;
+        if(pos<l.getChildCount()){
+            t=(TextView)l.getChildAt(pos);t.setText(s);t.setTextColor(color);
+            if(l==lenses)t.setBackground(null);
+        }else{t=text(s,12,color);add(l,t);}
+        if(positions.containsKey(l))positions.put(l,pos+1);
+        t.setOnClickListener(v->{if(!busy&&!rec)r.run();else toast(rec?"Сначала останови запись":"Дождись сохранения");});return t;
     }
     View logo(){
         return new View(this){
@@ -149,7 +163,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         message=text("Открываю камеру…",14,WHITE);
         message.setBackgroundColor(0xee19191c);message.setPadding(dp(12),dp(15),dp(12),dp(15));
         message.setOnClickListener(v->{
-            if(rec||busy)return;
+            if(rec||busy||!retry)return;
             if(!allowed(CAMERA))startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
             else if(ten&&retryRate()!=0){fps=retryRate();restart();}
             else{width=1920;fps=24;mode=0;correction=0;front=false;ten=false;profile=Grade.STANDARD;reset();restart();}
@@ -229,12 +243,14 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             }
         }
     }
-    boolean variable(){return ten&&fps==60&&engine!=null&&engine.sixty!=null&&engine.sixty.getLower()<60;}
-    String[] knownErrors;
-    int knownWidth,knownMode;
-    boolean knownFront;
+    String rateLabel(){
+        Engine e=engine;
+        if(!live||e==null||iso>0)return ""+fps;
+        if(e.requested==null)return fps+"*";
+        return (e.requested.getLower()<fps?"≤":"")+fps;
+    }
     void nextFps(){
-        String[] errors=width==knownWidth&&mode==knownMode&&front==knownFront?knownErrors:null;
+        String[] errors=ten?capabilities.get(configKey(front,width,mode)):null;
         int next=VideoMode.nextRate(fps,ten,errors);
         if(next==fps){toast("Доступно только "+fps+" FPS");return;}
         format(width,next,mode);
@@ -242,23 +258,29 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     void format(int nextWidth,int nextFps,int nextMode){
         if(width==nextWidth&&fps==nextFps&&mode==nextMode&&live)return;
         width=nextWidth;mode=nextMode;fps=ten?nextFps:Math.min(30,nextFps);
-        shutter=Math.max(shutter,fps);
+        if(ten){
+            int valid=SwitchPlan.supported(fps,capabilities.get(configKey(front,width,mode)));
+            if(valid>0)fps=valid;
+        }
         restart();
     }
-    void update(){shutter=Math.max(fps,shutter);refresh();if(engine!=null)camera.post(engine::apply);}
+    void update(){refresh();if(engine!=null)camera.post(engine::apply);}
     void refresh(){
-        settings.removeAllViews();manual.removeAllViews();lenses.removeAllViews();
+        positions.put(settings,0);positions.put(manual,0);positions.put(lenses,0);
         key(settings,width==1920?"FHD":"4K",WHITE,()->format(width==1920?3840:1920,fps,mode));
-        key(settings,(variable()?"≤60":""+fps)+" FPS",WHITE,this::nextFps);
+        key(settings,rateLabel()+" FPS",WHITE,this::nextFps);
         key(settings,Crop.names[mode],RED,()->format(width,fps,(mode+1)%Crop.names.length));
         key(settings,sound?"ЗВУК +":"БЕЗ ЗВ.",sound?WHITE:GREY,()->{
             if(!sound&&!allowed(RECORD_AUDIO))requestPermissions(new String[]{RECORD_AUDIO},2);
             else{sound=!sound;refresh();}
         });
         key(settings,profile==Grade.LOG?"N-LOG":profile==Grade.FLAT?"FLAT":"STD",profile==Grade.LOG?RED:WHITE,this::color);
-        if(!land)for(int i=0;i<settings.getChildCount();i++){
-            TextView t=(TextView)settings.getChildAt(i);
-            t.setSingleLine(true);t.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        if(!land&&!sized){
+            sized=true;
+            for(int i=0;i<settings.getChildCount();i++){
+                TextView t=(TextView)settings.getChildAt(i);
+                t.setSingleLine(true);t.setAutoSizeTextTypeUniformWithConfiguration(9,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
         }
         String marks=(profile==Grade.LOG?"N-Log "+logSource+"  ":"")+
             (look==0||amount==0?"":looks[look]+(monitor?" · VIEW":" · REC"))+(zebra>0?"  Z"+zebra+"%":"");
@@ -271,16 +293,17 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             }
         }
 
+        while(lenses.getChildCount()>positions.get(lenses))lenses.removeViewAt(lenses.getChildCount()-1);
         key(manual,"ISO\n"+(iso==0?"AUTO":iso),WHITE,()->{
             int[] a={0,50,100,200,400,800,1600,3200};
             manualSheet("ISO",new String[]{"Авто","50","100","200","400","800","1600","3200"},java.util.Arrays.binarySearch(a,iso),n->{iso=a[n];update();});
         });
-        key(manual,"SHUTTER\n"+(iso==0?"AUTO":"1/"+shutter),WHITE,()->{
+        key(manual,"SHUTTER\n"+(iso==0?"AUTO":"1/"+SwitchPlan.effective(shutter,fps)),WHITE,()->{
             int[] a=fps==60?new int[]{0,60,96,120,250,500,1000}:new int[]{0,48,60,96,120,250,500,1000};
             String[] options=new String[a.length];
             options[0]="Авто";
             for(int j=1;j<a.length;j++)options[j]="1/"+a[j];
-            manualSheet("Выдержка",options,iso==0?0:java.util.Arrays.binarySearch(a,shutter),n->{
+            manualSheet("Выдержка",options,iso==0?0:java.util.Arrays.binarySearch(a,SwitchPlan.effective(shutter,fps)),n->{
                 if(n==0)iso=0;else{if(iso==0)iso=100;shutter=Math.max(fps,a[n]);}update();
             });
         });
@@ -470,7 +493,7 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
             String base=Grade.names[profile]+(ten?" · 10 бит":profile==Grade.LOG?" · "+logSource:"");
             String suffix=effect==0?" без LUT":" + "+looks[effect]+" "+Math.round(amount*100)+"%";
             Crop size=new Crop(width,mode);
-            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · "+size.w+"×"+size.h+" · "+(variable()?"до 60":fps)+" fps · "+Crop.names[mode]:profile==Grade.LOG?
+            output.setText("В файл: "+base+suffix+"\n"+(ten?"HEVC · "+size.w+"×"+size.h+" · "+rateLabel()+" fps · "+Crop.names[mode]:profile==Grade.LOG?
                 "N-Log · экспериментальный · 8 бит":"SDR · 8 бит"));
         };
         showOutput.run();
@@ -511,10 +534,6 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
     }
     boolean allowed(String permission){return checkSelfPermission(permission)==0;}
     void ready(){
-        if(ten&&engine!=null){
-            knownErrors=engine.problems;
-            knownWidth=width;knownMode=mode;knownFront=front;
-        }
         live=true;message.setVisibility(View.GONE);
         if(profile==Grade.LOG){
             logSource=ten?"10 bit":engine.confirmed?"CAM":"SDR";
@@ -524,22 +543,46 @@ public class CameraScreen extends Activity implements SurfaceHolder.Callback {
         if(previewCards!=null)previewCards.run();
     }
     int retryRate(){return VideoMode.retryRate(fps,engine==null?null:engine.problems);}
-    void error(String stage){live=false;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
-    void shutdown(){view.removeCallbacks(reopen);guide.invalidate();live=false;if(engine!=null){worker.post(engine::close);engine=null;}}
-    final Runnable reopen=this::open;
+    void error(String stage){live=false;retry=true;message.setVisibility(View.VISIBLE);message.setText(ten?"N-Log 10 бит недоступен\n"+stage+(retryRate()==0?"\nНажми для FHD · 8 бит":"\nНажми для "+retryRate()+" FPS"):"Камера недоступна\nПовторить в FHD");}
+    void retire(){
+        Engine old=engine;engine=null;
+        if(old!=null)worker.post(old::close);
+    }
+    Runnable reopen;
+    void shutdown(){
+        if(reopen!=null)main.removeCallbacks(reopen);
+        changes.cancel();guide.invalidate();live=false;retry=false;retire();
+    }
     void restart(){
-        shutdown();logSource="…";refresh();
-        // Coalesce taps while changing camera parameters.
-        view.postDelayed(reopen,120);
+        if(reopen!=null)main.removeCallbacks(reopen);
+        int ticket=changes.request();
+        live=false;retry=false;message.setVisibility(View.GONE);logSource="…";refresh();
+        reopen=()->{
+            if(!changes.consume(ticket)||!resumed)return;
+            Engine old=engine;
+            if(old!=null&&old.reusable()){
+                old.switchTo(mode,fps,ticket);
+            }else{retire();open();}
+        };
+        main.postDelayed(reopen,SwitchPlan.DELAY);
     }
     void open(){
-        if(engine!=null||!resumed)return;
+        if(changes.pending||engine!=null||!resumed)return;
+        retry=!allowed(CAMERA);
         message.setVisibility(View.VISIBLE);
         if(!allowed(CAMERA)){message.setText("Разрешить доступ к камере");return;}
         message.setText("Открываю камеру…");
         SurfaceHolder holder=view.getHolder();
-        if(holder.getSurface().isValid()&&view.getWidth()>1)
+        if(holder.getSurface().isValid()&&view.getWidth()>1&&view.getHeight()>1){
             engine=new Engine(this,holder.getSurface(),view.getWidth(),view.getHeight());
+            Engine current=engine;
+            worker.post(()->current.open(current.output));
+        }
+    }
+    void fallback(Engine source,int ticket,int rate){
+        if(engine!=source||changes.revision!=ticket)return;
+        toast("Доступная частота: "+rate+" FPS");
+        format(width,rate,mode);
     }
     public void surfaceCreated(SurfaceHolder holder){open();}
     public void surfaceChanged(SurfaceHolder holder,int f,int w,int h){

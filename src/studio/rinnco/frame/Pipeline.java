@@ -170,6 +170,7 @@ final class Pipeline {
         glUniform1f(logLoc,softwareLog?1:0);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
     }
+    private Crop lastCrop;
     void frame(Crop crop,int rotation,int w,int h,int look,float amount,boolean monitor){
         // The GL context stays current on the encoder during skipped previews.
         feed.updateTexImage();
@@ -184,7 +185,8 @@ final class Pipeline {
             check(android.hardware.DataSpace.getStandard(ds)==android.hardware.DataSpace.STANDARD_BT2020);
             fullRange=android.hardware.DataSpace.getRange(ds)==android.hardware.DataSpace.RANGE_FULL?1:0;
         }
-        if(previewRotation!=rotation||previewWidth!=w||previewHeight!=h){
+        if(lastCrop!=crop||previewRotation!=rotation||previewWidth!=w||previewHeight!=h){
+            lastCrop=crop;
             previewRotation=rotation;previewWidth=w;previewHeight=h;
             previewUV=crop.preview(rotation,w,h);
             captureUV=crop.uv(0,false);

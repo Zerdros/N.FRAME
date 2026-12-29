@@ -18,6 +18,13 @@ final class TenBit {
         }
         return best;
     }
+    static Range<Integer> previewTarget(CameraCharacteristics info,int fps){
+        Range<Integer>[] choices=info.get(CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        Range<Integer> best=null;
+        if(choices!=null)for(Range<Integer> r:choices)
+            if(r.getUpper()==fps&&(best==null||r.getLower()>best.getLower()))best=r;
+        return best;
+    }
     static String problem(CameraCharacteristics info,int fps,int width,Crop crop){
         try{
             DynamicRangeProfiles profiles=info.get(REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
